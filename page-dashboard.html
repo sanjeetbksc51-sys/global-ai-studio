@@ -1,0 +1,10 @@
+<section class="dash"><div class="dash-head"><h1>New post</h1><div class="meter" aria-live="polite"><span id="usage-text">Loading usage</span><div class="bar"><i id="usage-bar"></i></div></div></div>
+<div class="dash-grid"><form id="gen-form" class="card" novalidate>
+<label>What is the post about?<textarea name="topic" rows="4" maxlength="500" placeholder="We're opening a second studio on Friday and offering free first classes" required></textarea></label>
+<label>Audience <small>(optional)</small><input name="audience" maxlength="120" placeholder="Local parents, first-time buyers"></label>
+<div class="row3"><label>Platform<select name="platform"><option>LinkedIn</option><option>Instagram</option><option>X (Twitter)</option><option>Facebook</option><option>TikTok caption</option></select></label>
+<label>Tone<select name="tone"><option>Professional</option><option selected>Friendly</option><option>Witty</option><option>Inspirational</option><option>Direct</option></select></label>
+<label>English<select name="locale"><option value="en-US">United States</option><option value="en-GB">United Kingdom</option><option value="en-CA">Canada</option><option value="en-AU">Australia</option></select></label></div>
+<p class="msg" role="alert"></p><button class="btn" type="submit">Generate post</button></form>
+<div class="card result" id="result" hidden><h2>Your post</h2><pre id="post"></pre><button class="btn ghost small" id="copy" type="button">Copy post</button></div></div>
+<h2>History</h2><p class="fine">Test version: saved posts may be erased when the server restarts.</p><div id="history"><p class="fine">Posts you generate will appear here.</p></div></section>
