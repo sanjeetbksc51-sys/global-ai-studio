@@ -1,2 +1,2 @@
-# Global AI Studio needs no third-party packages: it uses only Python's built-in libraries.
-# This file exists so Render's standard build command works.
+
+psycopg[binary]>=3.2,<4
