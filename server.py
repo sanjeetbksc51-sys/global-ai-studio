@@ -14,6 +14,9 @@ import threading
 import sys
 import urllib.request
 import urllib.error
+import urllib.parse
+
+import google_oauth
 
 from contextlib import closing
 from datetime import datetime, timezone
@@ -73,6 +76,7 @@ STATIC = {
     "app.js": "text/javascript"
 }
 
+
 def on_render():
     return os.environ.get("RENDER") == "true"
 
@@ -103,7 +107,15 @@ CREATE TABLE IF NOT EXISTS users(
     email TEXT UNIQUE NOT NULL,
     salt BLOB NOT NULL,
     pw_hash BLOB NOT NULL,
-    created BIGINT NOT NULL
+    created BIGINT NOT NULL,
+    google_sub TEXT UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS oauth_states(
+    state_hash TEXT PRIMARY KEY,
+    nonce TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    expires BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS sessions(
@@ -220,6 +232,28 @@ def init_db():
             con.execute("PRAGMA journal_mode=WAL")
             con.con.executescript(SCHEMA)
 
+        # Safe migrations for databases created before Google sign-in.
+        if con.is_postgres:
+            con.execute(
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub TEXT"
+            )
+        else:
+            columns = {
+                row["name"]
+                for row in con.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "google_sub" not in columns:
+                con.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
+
+        con.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub "
+            "ON users(google_sub)"
+        )
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS oauth_states("
+            "state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, "
+            "verifier TEXT NOT NULL, expires BIGINT NOT NULL)"
+        )
         con.commit()
 
 
@@ -489,11 +523,14 @@ class H(BaseHTTPRequestHandler):
     def err(self, code, msg, extra=()):
         self.js(code, {"error": msg}, extra)
 
-    def redirect(self, to):
+    def redirect(self, to, extra=()):
 
         self.send_response(302)
         self.send_header("Location", to)
         self.send_header("Content-Length", "0")
+
+        for k, v in extra:
+            self.send_header(k, v)
 
         self.sec()
         self.end_headers()
@@ -622,6 +659,12 @@ class H(BaseHTTPRequestHandler):
                     [("Cache-Control", "public, max-age=300")]
                 )
 
+            if path == "/auth/google":
+                return self.google_start()
+
+            if path == "/auth/google/callback":
+                return self.google_callback()
+
             if path == "/api/me":
                 return self.api_me()
 
@@ -669,6 +712,193 @@ class H(BaseHTTPRequestHandler):
 
             print("GET error:", repr(e), file=sys.stderr)
             self.err(500, "Server error")
+
+    # --------------------------------------------------
+    # GOOGLE OAUTH
+    # --------------------------------------------------
+
+    def google_state_cookie(self, state, age=600):
+        value = (
+            f"oauth_state={state}; HttpOnly; SameSite=Lax; "
+            f"Path=/auth/google; Max-Age={age}"
+        )
+        if secure_cookies():
+            value += "; Secure"
+        return ("Set-Cookie", value)
+
+    def clear_google_state_cookie(self):
+        value = (
+            "oauth_state=; HttpOnly; SameSite=Lax; "
+            "Path=/auth/google; Max-Age=0"
+        )
+        if secure_cookies():
+            value += "; Secure"
+        return ("Set-Cookie", value)
+
+    def google_start(self):
+        if limited("google-auth:" + self.ip(), 10, 900):
+            return self.err(429, "Too many attempts. Try again later.")
+
+        try:
+            flow = google_oauth.create_flow()
+        except google_oauth.GoogleOAuthError:
+            return self.err(503, "Google Login is not configured.")
+
+        now = int(time.time())
+        state_hash = hashlib.sha256(
+            flow["state"].encode("utf-8")
+        ).hexdigest()
+
+        with closing(db()) as con:
+            con.execute(
+                "DELETE FROM oauth_states WHERE expires<?",
+                (now,)
+            )
+            con.execute(
+                "INSERT INTO oauth_states(state_hash,nonce,verifier,expires) "
+                "VALUES(?,?,?,?)",
+                (state_hash, flow["nonce"], flow["verifier"], now + 600)
+            )
+            con.commit()
+
+        return self.redirect(
+            flow["url"],
+            [self.google_state_cookie(flow["state"])]
+        )
+
+    def google_callback(self):
+        query = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(self.path).query,
+            keep_blank_values=True
+        )
+        state_values = query.get("state", [])
+        code_values = query.get("code", [])
+        error_values = query.get("error", [])
+        cookies = SimpleCookie(self.headers.get("Cookie", ""))
+        cookie_state = (
+            cookies["oauth_state"].value
+            if "oauth_state" in cookies else ""
+        )
+        clear_cookie = [self.clear_google_state_cookie()]
+
+        if error_values:
+            return self.redirect("/login?google=cancelled", clear_cookie)
+
+        if (
+            len(state_values) != 1
+            or len(code_values) != 1
+            or not state_values[0]
+            or not code_values[0]
+            or not cookie_state
+            or len(state_values[0]) > 256
+            or not hmac.compare_digest(state_values[0], cookie_state)
+        ):
+            return self.redirect("/login?google=failed", clear_cookie)
+
+        state_hash = hashlib.sha256(
+            state_values[0].encode("utf-8")
+        ).hexdigest()
+        now = int(time.time())
+
+        with closing(db()) as con:
+            row = con.execute(
+                "SELECT nonce,verifier,expires FROM oauth_states "
+                "WHERE state_hash=?",
+                (state_hash,)
+            ).fetchone()
+
+            if not row or int(row["expires"]) < now:
+                con.execute(
+                    "DELETE FROM oauth_states WHERE state_hash=?",
+                    (state_hash,)
+                )
+                con.commit()
+                return self.redirect("/login?google=expired", clear_cookie)
+
+            # Consume the one-time state before contacting Google.
+            con.execute(
+                "DELETE FROM oauth_states WHERE state_hash=?",
+                (state_hash,)
+            )
+            con.commit()
+
+            try:
+                token_data = google_oauth.exchange_code(
+                    code_values[0],
+                    row["verifier"]
+                )
+                identity = google_oauth.verify_id_token(
+                    token_data["id_token"],
+                    row["nonce"]
+                )
+            except google_oauth.GoogleOAuthError:
+                return self.redirect("/login?google=failed", clear_cookie)
+
+            user = con.execute(
+                "SELECT id FROM users WHERE google_sub=?",
+                (identity["sub"],)
+            ).fetchone()
+
+            if user:
+                uid = user["id"]
+            else:
+                email_user = con.execute(
+                    "SELECT id FROM users WHERE email=?",
+                    (identity["email"],)
+                ).fetchone()
+
+                # Never silently link Google to an existing password account.
+                if email_user:
+                    return self.redirect(
+                        "/login?google=link_required",
+                        clear_cookie
+                    )
+
+                salt = secrets.token_bytes(16)
+                random_password = secrets.token_urlsafe(48)
+                password_hash = hash_pw(random_password, salt)
+
+                try:
+                    if con.is_postgres:
+                        cur = con.execute(
+                            "INSERT INTO users("
+                            "email,salt,pw_hash,created,google_sub"
+                            ") VALUES(?,?,?,?,?) RETURNING id",
+                            (
+                                identity["email"], salt, password_hash,
+                                now, identity["sub"]
+                            )
+                        )
+                        uid = cur.fetchone()["id"]
+                    else:
+                        cur = con.execute(
+                            "INSERT INTO users("
+                            "email,salt,pw_hash,created,google_sub"
+                            ") VALUES(?,?,?,?,?)",
+                            (
+                                identity["email"], salt, password_hash,
+                                now, identity["sub"]
+                            )
+                        )
+                        uid = cur.lastrowid
+                    con.commit()
+                except Exception as exc:
+                    if exc.__class__.__name__ in (
+                        "IntegrityError", "UniqueViolation"
+                    ):
+                        con.con.rollback()
+                        return self.redirect(
+                            "/login?google=retry",
+                            clear_cookie
+                        )
+                    raise
+
+            session_headers = self.new_session(con, uid)
+
+        return self.redirect(
+            "/dashboard",
+            [*session_headers, *clear_cookie]
+        )
 
     def api_me(self):
 
