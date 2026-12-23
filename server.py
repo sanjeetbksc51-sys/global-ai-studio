@@ -1374,3 +1374,41 @@ class H(BaseHTTPRequestHandler):
                     }
                 )
 
+# --------------------------------------------------
+# SERVER START
+# --------------------------------------------------
+
+def make_server(host="127.0.0.1", port=8000):
+
+    init_db()
+
+    return ThreadingHTTPServer(
+        (host, port),
+        H
+    )
+
+
+if __name__ == "__main__":
+
+    load_env()
+
+    host = os.environ.get("HOST") or (
+        "0.0.0.0"
+        if os.environ.get("PORT")
+        else "127.0.0.1"
+    )
+
+    s = make_server(
+        host,
+        int(os.environ.get("PORT", "8000"))
+    )
+
+    print(
+        "Listening on",
+        s.server_address,
+        "| AI key configured:",
+        bool(os.environ.get("GEMINI_API_KEY"))
+    )
+
+    s.serve_forever()
+
