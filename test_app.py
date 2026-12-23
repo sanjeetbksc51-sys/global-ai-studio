@@ -14,13 +14,11 @@ from pathlib import Path
 
 # --------------------------------------------------
 # TEST ENVIRONMENT
-# These settings must be applied before importing server.
 # --------------------------------------------------
 
 os.environ["APP_ENV"] = "test"
 os.environ.pop("DATABASE_URL", None)
 os.environ.pop("GOOGLE_CLIENT_ID", None)
-
 
 SEEN = []
 
@@ -30,7 +28,7 @@ SEEN = []
 # --------------------------------------------------
 
 class Mock(BaseHTTPRequestHandler):
-    """Stands in for the Gemini API during tests only."""
+    """Stands in for Gemini API during tests."""
 
     def log_message(self, *args):
         pass
@@ -120,7 +118,7 @@ class T(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp()
 
         os.environ["DB_PATH"] = cls.tmp + "/t.db"
-        os.environ["FREE_MONTHLY_LIMIT"] = "2"
+        os.environ["FREE_MONTHLY_LIMIT"] = "5"
 
         os.environ.pop("GEMINI_API_KEY", None)
 
@@ -287,6 +285,23 @@ class T(unittest.TestCase):
             400
         )
 
+        # Invalid new AI writer options
+        self.assertEqual(
+            client.j(
+                "/api/generate",
+                {**generation, "content_type": "invalid"}
+            )[0],
+            400
+        )
+
+        self.assertEqual(
+            client.j(
+                "/api/generate",
+                {**generation, "variations": 2}
+            )[0],
+            400
+        )
+
         # Successful generation
         status, response = client.j(
             "/api/generate",
@@ -354,6 +369,49 @@ class T(unittest.TestCase):
             200
         )
 
+        # Product description with 3 variations
+        status, response = client.j(
+            "/api/generate",
+            {
+                **generation,
+                "content_type": "product_description",
+                "variations": 3
+            }
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(response["usage"]["used"], 3)
+        self.assertEqual(response["post"], "UPSTREAM_TEXT")
+
+        system_text = SEEN[-1][1]["systemInstruction"]["parts"][0]["text"]
+
+        self.assertIn("Product description", system_text)
+        self.assertIn("exactly 3", system_text)
+
+        # Advertisement copy
+        status, response = client.j(
+            "/api/generate",
+            {
+                **generation,
+                "content_type": "ad_copy"
+            }
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(response["usage"]["used"], 4)
+
+        # Hashtag generator
+        status, response = client.j(
+            "/api/generate",
+            {
+                **generation,
+                "content_type": "hashtags"
+            }
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(response["usage"]["used"], 5)
+
         # Monthly free limit reached
         self.assertEqual(
             client.j(
@@ -372,7 +430,7 @@ class T(unittest.TestCase):
                 len(history["items"]),
                 history["items"][0]["output"]
             ),
-            (200, 2, "UPSTREAM_TEXT")
+            (200, 5, "UPSTREAM_TEXT")
         )
 
         # User isolation
@@ -407,7 +465,7 @@ class T(unittest.TestCase):
 
         self.assertEqual(
             len(other.j("/api/history")[1]["items"]),
-            2
+            5
         )
 
         # Contact form
