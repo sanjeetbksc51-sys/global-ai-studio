@@ -375,7 +375,7 @@ def call_ai(system, user):
     "GEMINI_MODEL",
     "gemini-3.5-flash-lite"
     ) 
-    )
+    
 
     body = json.dumps({
         "systemInstruction": {
