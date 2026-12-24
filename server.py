@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """Global AI Studio MVP with SQLite and PostgreSQL support."""
 
@@ -75,6 +74,92 @@ STATIC = {
     "style.css": "text/css",
     "app.js": "text/javascript"
 }
+
+
+# --------------------------------------------------
+# IMAGE PROMPT GENERATOR (free: no API call at all)
+# --------------------------------------------------
+
+IMAGE_PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image Prompt Generator - Global AI Studio</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+<p><a href="/dashboard">&larr; Back to Dashboard</a></p>
+<h1>Image Prompt Generator</h1>
+<p>Create a prompt here, then paste it into the Gemini app to make the image.</p>
+<form id="form">
+<p><label>Type<br><select id="mode">
+<option value="Create an image of the following.">Text to image</option>
+<option value="Create an eye-catching social media post image with a clear focal point and uncluttered composition.">Social media post image</option>
+<option value="Create a professional product advertisement image. Do not invent prices, discounts, logos, certifications or product claims.">Product advertisement image</option>
+</select></label></p>
+<p><label>Describe your image<br>
+<textarea id="idea" rows="5" cols="32" minlength="3" maxlength="800" required></textarea></label></p>
+<p><label>Style<br><select id="style">
+<option>Realistic photography</option>
+<option>Flat digital illustration</option>
+<option>3D render</option>
+<option>Clean minimalist design</option>
+<option>Watercolor painting</option>
+</select></label></p>
+<p><label>Size<br><select id="size">
+<option value="1:1">Square 1:1 (Instagram post)</option>
+<option value="4:5">Portrait 4:5 (Feed)</option>
+<option value="9:16">Vertical 9:16 (Story / Reel)</option>
+<option value="16:9">Wide 16:9 (Banner / LinkedIn)</option>
+</select></label></p>
+<p><button type="submit">Create prompt</button></p>
+</form>
+<p><label>Your prompt<br>
+<textarea id="result" rows="8" cols="32" readonly></textarea></label></p>
+<p><button id="copy" type="button">Copy prompt</button></p>
+<p id="status" role="status"></p>
+<p><a href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer">Open Gemini</a></p>
+<p>Gemini has its own limits and terms. Download your image there.</p>
+</main>
+<script src="/image-studio.js"></script>
+</body>
+</html>
+"""
+
+IMAGE_JS = """"use strict";
+const $ = (id) => document.getElementById(id);
+
+$("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const idea = $("idea").value.trim();
+  if (idea.length < 3) {
+    $("status").textContent = "Please describe your image.";
+    return;
+  }
+  $("result").value =
+    $("mode").value + "\\n" +
+    "Description: " + idea + "\\n" +
+    "Style: " + $("style").value + "\\n" +
+    "Aspect ratio: " + $("size").value;
+  $("status").textContent = "Prompt ready.";
+});
+
+$("copy").addEventListener("click", async () => {
+  if (!$("result").value) {
+    $("status").textContent = "Create a prompt first.";
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText($("result").value);
+    $("status").textContent = "Copied. Now open Gemini and paste.";
+  } catch (err) {
+    $("result").select();
+    $("status").textContent = "Press and hold the text, then tap Copy.";
+  }
+});
+"""
 
 
 def on_render():
@@ -671,6 +756,24 @@ class H(BaseHTTPRequestHandler):
 
             if path == "/api/history":
                 return self.api_history()
+
+            if path == "/image-studio":
+                with closing(db()) as con:
+                    if not self.user(con):
+                        return self.redirect("/login")
+
+                return self.out(
+                    200,
+                    IMAGE_PAGE.encode(),
+                    "text/html; charset=utf-8"
+                )
+
+            if path == "/image-studio.js":
+                return self.out(
+                    200,
+                    IMAGE_JS.encode(),
+                    "text/javascript; charset=utf-8"
+                )
 
             if path == "/healthz":
                 return self.js(200, {"ok": True})
@@ -1411,4 +1514,3 @@ if __name__ == "__main__":
     )
 
     s.serve_forever()
-
