@@ -529,6 +529,82 @@ class T(unittest.TestCase):
             200
         )
 
+# ---------- Image Prompt Generator tests ----------
+import http.client as _hc
+import json as _json
+import os as _os
+import tempfile as _tempfile
+import threading as _threading
+import unittest as _unittest
+from unittest import mock as _mock
+
+import server as _server
+
+
+class ImagePromptGeneratorTests(_unittest.TestCase):
+
+    def setUp(self):
+        folder = _tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        # Empty DATABASE_URL: never touch the real database.
+        env = _mock.patch.dict(_os.environ, {
+            "DATABASE_URL": "",
+            "DB_PATH": _os.path.join(folder.name, "test.db"),
+            "RENDER": "",
+            "COOKIE_SECURE": "",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        _server.RATE.clear()
+        self.httpd = _server.make_server(port=0)
+        _threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def request(self, method, path, body=None, cookie=""):
+        con = _hc.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=10)
+        self.addCleanup(con.close)
+        con.request(
+            method, path,
+            _json.dumps(body) if body is not None else None,
+            {"Content-Type": "application/json", "Cookie": cookie},
+        )
+        res = con.getresponse()
+        return res, res.read().decode()
+
+    def login_cookie(self):
+        res, _ = self.request("POST", "/api/register", {
+            "email": "prompt@example.com",
+            "password": "test-password-123",
+            "agree": True,
+        })
+        self.assertEqual(res.status, 201)
+        return res.getheader("Set-Cookie").split(";")[0]
+
+    def test_page_requires_login(self):
+        res, _ = self.request("GET", "/image-studio")
+        self.assertEqual(res.status, 302)
+        self.assertEqual(res.getheader("Location"), "/login")
+
+    def test_page_after_login(self):
+        res, text = self.request(
+            "GET", "/image-studio", cookie=self.login_cookie())
+        self.assertEqual(res.status, 200)
+        self.assertIn("Image Prompt Generator", text)
+        self.assertIn('src="/image-studio.js"', text)
+
+    def test_javascript_route(self):
+        res, text = self.request("GET", "/image-studio.js")
+        self.assertEqual(res.status, 200)
+        self.assertTrue(
+            res.getheader("Content-Type").startswith("text/javascript"))
+        self.assertIn("clipboard", text)
+        self.assertNotIn("fetch(", text)
+
+    def test_no_image_api(self):
+        res, _ = self.request(
+            "POST", "/api/generate-image", {}, self.login_cookie())
+        self.assertEqual(res.status, 404)
 
 if __name__ == "__main__":
     unittest.main()
