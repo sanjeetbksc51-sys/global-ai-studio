@@ -535,6 +535,8 @@ import json as _json
 import os as _os
 import tempfile as _tempfile
 import threading as _threading
+import io as _io
+import time as _time
 import unittest as _unittest
 from unittest import mock as _mock
 
@@ -605,6 +607,112 @@ class ImagePromptGeneratorTests(_unittest.TestCase):
         res, _ = self.request(
             "POST", "/api/generate-image", {}, self.login_cookie())
         self.assertEqual(res.status, 404)
+
+# ---------- AI Content Studio tests ----------
+class ContentStudioTests(_unittest.TestCase):
+    setUp_base = ImagePromptGeneratorTests.setUp
+    request = ImagePromptGeneratorTests.request
+    login_cookie = ImagePromptGeneratorTests.login_cookie
+
+    BODY = {"tool": "script", "topic": "Home baking", "audience": "",
+            "tone": "Friendly", "language": "hi-IN", "length": 1}
+
+    def setUp(self):
+        self.setUp_base()
+        self.finish = "STOP"
+        self.calls = []
+        for patcher in (
+            _mock.patch.dict(_os.environ, {
+                "GEMINI_API_KEY": "test-key",
+                "FREE_MONTHLY_LIMIT": "4"}),
+            _mock.patch.object(
+                _server.urllib.request, "urlopen", self.gemini),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def gemini(self, req, timeout=0):
+        self.calls.append(_json.loads(req.data))
+        _time.sleep(0.1)
+        return _io.BytesIO(_json.dumps({"candidates": [{
+            "finishReason": self.finish,
+            "content": {"parts": [{"text": "नमस्ते <b>"}]}}]}).encode())
+
+    def make(self, cookie, **changes):
+        res, text = self.request(
+            "POST", "/api/content", {**self.BODY, **changes}, cookie)
+        return res.status, _json.loads(text)
+
+    def used(self, cookie):
+        _, text = self.request("GET", "/api/me", cookie=cookie)
+        return _json.loads(text)["usage"]["used"]
+
+    def test_login_required(self):
+        res, _ = self.request("GET", "/content-studio")
+        self.assertEqual((res.status, res.getheader("Location")),
+                         (302, "/login"))
+        self.assertEqual(self.make("")[0], 401)
+
+    def test_page(self):
+        res, text = self.request(
+            "GET", "/content-studio", cookie=self.login_cookie())
+        self.assertEqual(res.status, 200)
+        self.assertIn('id="content-form"', text)
+        self.assertIn('data-page="content-studio"', text)
+
+    def test_four_tools_and_history(self):
+        cookie = self.login_cookie()
+        for tool in _server.CONTENT_TOOLS:
+            status, data = self.make(cookie, tool=tool)
+            self.assertEqual((status, data["output"]), (200, "नमस्ते <b>"))
+        _, text = self.request("GET", "/api/history", cookie=cookie)
+        items = _json.loads(text)["items"]
+        self.assertEqual({i["platform"] for i in items}, {"YouTube"})
+        self.assertEqual(
+            {i["topic"] for i in items},
+            {f"[{n}] Home baking" for n in _server.CONTENT_TOOLS.values()})
+        self.assertEqual(self.make(cookie)[0], 429)
+
+    def test_languages(self):
+        for code, name in _server.CONTENT_LANGUAGES.items():
+            self.assertIn(
+                name, _server.content_prompt("ideas", code, "Direct", None))
+
+    def test_validation(self):
+        cookie = self.login_cookie()
+        for bad in ({"tool": "x"}, {"topic": "ab"}, {"topic": "a" * 501},
+                    {"topic": 12345}, {"audience": "a" * 121},
+                    {"tone": "x"}, {"language": "fr"}, {"length": 3},
+                    {"length": True}, {"tool": []}):
+            self.assertEqual(self.make(cookie, **bad)[0], 400, bad)
+        self.assertEqual(self.calls, [])
+
+    def test_incomplete_reply_is_free(self):
+        cookie = self.login_cookie()
+        for reason in ("MAX_TOKENS", "SAFETY", None):
+            self.finish = reason
+            self.assertEqual(self.make(cookie)[0], 502)
+        self.assertEqual(self.used(cookie), 0)
+
+    def test_rate_limit(self):
+        cookie = self.login_cookie()
+        self.finish = "MAX_TOKENS"
+        codes = [self.make(cookie)[0] for _ in range(6)]
+        self.assertEqual(codes, [502] * 5 + [429])
+
+    def test_parallel_requests_respect_quota(self):
+        cookie = self.login_cookie()
+        codes = []
+        with _mock.patch.dict(_os.environ, {"FREE_MONTHLY_LIMIT": "2"}):
+            threads = [_threading.Thread(
+                target=lambda: codes.append(self.make(cookie)[0]))
+                for _ in range(5)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(sorted(codes), [200, 200, 429, 429, 429])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import urllib.request
 import urllib.error
 import http.cookiejar
 from contextlib import closing
+from unittest import mock
 
 import psycopg
 from http.server import ThreadingHTTPServer
@@ -170,6 +171,43 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             }
         )
         self.assertEqual(status, 200, login)
+
+    def test_content_quota_across_instances(self):
+        self.assertEqual(self.register_user()[0], 201)
+        server = self.server_module
+        server.RATE.clear()
+
+        class SeparateLocks(dict):
+            # Every request gets its own thread lock, like separate
+            # instances, so only the database lock can protect the quota.
+            def setdefault(self, key, value):
+                return value
+
+        def slow_ai(system, user, require_complete=False):
+            time.sleep(0.3)
+            return "PostgreSQL content"
+
+        body = {"tool": "titles", "topic": "Baking", "audience": "",
+                "tone": "Friendly", "language": "hi-IN"}
+        codes = []
+
+        with mock.patch.object(server, "USER_LOCKS", SeparateLocks()), \
+                mock.patch.object(server, "call_ai", slow_ai), \
+                mock.patch.dict(os.environ, {"FREE_MONTHLY_LIMIT": "2"}):
+            threads = [
+                threading.Thread(target=lambda: codes.append(
+                    self.request("/api/content", body)[0]))
+                for _ in range(5)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(sorted(codes), [200, 200, 429, 429, 429])
+        _, history = self.request("/api/history")
+        self.assertEqual(
+            [i["platform"] for i in history["items"]], ["YouTube"] * 2)
 
     def test_contact_message_is_saved(self):
         status, result = self.request(
