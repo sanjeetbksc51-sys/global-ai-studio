@@ -209,6 +209,38 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual(
             [i["platform"] for i in history["items"]], ["YouTube"] * 2)
 
+    def test_seo_quota_across_instances(self):
+        self.assertEqual(self.register_user()[0], 201)
+        server = self.server_module
+        server.RATE.clear()
+
+        class SeparateLocks(dict):
+            def setdefault(self, key, value):
+                return value
+
+        def slow_ai(system, user, require_complete=False):
+            time.sleep(0.3)
+            return "## Titles\nA\n## Meta Descriptions\nB\n## URL Slug\nc"
+
+        body = {"tool": "meta", "topic": "Baking", "keyword": "bread",
+                "page_type": "Blog", "language": "en-US"}
+        codes = []
+
+        with mock.patch.object(server, "USER_LOCKS", SeparateLocks()), \
+                mock.patch.object(server, "call_ai", slow_ai), \
+                mock.patch.dict(os.environ, {"FREE_MONTHLY_LIMIT": "2"}):
+            threads = [
+                threading.Thread(target=lambda: codes.append(
+                    self.request("/api/seo", body)[0]))
+                for _ in range(5)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(sorted(codes), [200, 200, 429, 429, 429])
+
     def test_contact_message_is_saved(self):
         status, result = self.request(
             "/api/contact",

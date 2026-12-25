@@ -36,3 +36,4 @@ footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:1rem;max-wi
 .split,.plans,.dash-grid,.row3{grid-template-columns:1fr}main{padding-top:1.25rem}}
 @media(prefers-reduced-motion:no-preference){.btn{transition:background .15s}}
 #content-output{overflow-wrap:anywhere}
+.tabs{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:1rem}.dash-grid>*{min-width:0}#seo-result{overflow-wrap:anywhere}

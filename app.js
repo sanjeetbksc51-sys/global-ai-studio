@@ -329,6 +329,127 @@ function contentStudio() {
   });
 }
 
+// SEO Studio
+const SEO_FIELDS = {
+  keywords: ["Website SEO", "AI Keyword Research", "topic country niche"],
+  meta: ["Website SEO", "Meta Title & Description", "topic keyword page_type"],
+  outline: ["Website SEO", "Blog Outline", "topic keyword audience length"],
+  optimize: ["Website SEO", "Content Optimizer", "keyword audience content"],
+  yt_title: ["YouTube SEO", "Title Generator", "topic audience country tone"],
+  yt_description: ["YouTube SEO", "Description Generator", "topic keyword details"],
+  yt_tags: ["YouTube SEO", "Tags Generator", "topic keyword niche"],
+  yt_analyze: ["YouTube SEO", "SEO Analyzer", "title description tags thumbnail"]
+};
+const SEO_LABELS = {
+  topic: ["Topic", 500], country: ["Target country"], niche: ["Niche (optional)", 120],
+  keyword: ["Main keyword", 120], page_type: ["Page type", 80],
+  audience: ["Target audience", 120], length: ["Article length"],
+  content: ["Your content", 5000], tone: ["Tone"], details: ["Video details", 1500],
+  title: ["Video title", 100], description: ["Video description", 5000],
+  tags: ["Video tags", 500], thumbnail: ["Thumbnail description (optional)", 300]
+};
+const SEO_OPTIONS = {
+  country: ["United States", "United Kingdom", "Canada", "Australia", "India"],
+  tone: ["Friendly", "Professional", "Witty", "Inspirational", "Direct"],
+  length: ["Short", "Medium", "Long"]
+};
+
+function seoSection(text, name) {
+  const part = text.split("## " + name)[1] || "";
+  const line = part.split("\n").map(s => s.trim()).find(Boolean) || "";
+  return line.replace(/^(\d+[.)]|[-*])\s*/, "").replace(/\*\*/g, "");
+}
+
+function seoStudio() {
+  if (!me) {
+    location.href = "/login";
+    return;
+  }
+  if (me.usage) setUsage(me.usage);
+
+  const f = $("#seo-form");
+  const tool = f.elements.tool;
+  const button = $("button[type=submit]", f);
+  const msg = $(".msg", f);
+  const copy = $("#seo-copy");
+
+  const fields = () => {
+    const box = $("#seo-fields");
+    box.textContent = "";
+    for (const key of SEO_FIELDS[tool.value][2].split(" ")) {
+      const [text, max] = SEO_LABELS[key];
+      const label = document.createElement("label");
+      const input = document.createElement(
+        SEO_OPTIONS[key] ? "select" : max > 200 ? "textarea" : "input");
+      input.name = key;
+      if (SEO_OPTIONS[key]) {
+        SEO_OPTIONS[key].forEach(o => input.add(new Option(o)));
+      } else {
+        input.maxLength = max;
+        if (max > 200) input.rows = 4;
+      }
+      label.append(text, input);
+      box.append(label);
+    }
+  };
+
+  const section = name => {
+    tool.textContent = "";
+    for (const [id, spec] of Object.entries(SEO_FIELDS)) {
+      if (spec[0] === name) tool.add(new Option(spec[1], id));
+    }
+    document.querySelectorAll("[data-section]").forEach(b => {
+      const on = b.dataset.section === name;
+      b.classList.toggle("ghost", !on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    fields();
+  };
+
+  document.querySelectorAll("[data-section]").forEach(b =>
+    b.addEventListener("click", () => section(b.dataset.section)));
+  tool.addEventListener("change", fields);
+  section("Website SEO");
+
+  f.addEventListener("submit", async e => {
+    e.preventDefault();
+    const used = tool.value;
+    msg.textContent = "";
+    button.disabled = true;
+    button.textContent = "Generating...";
+    $("#seo-result").hidden = true;
+
+    try {
+      const data = await api("/api/seo", Object.fromEntries(new FormData(f)));
+      const meta = used === "meta";
+      $("#seo-output").textContent = data.output;
+      $("#seo-preview").hidden = !meta;
+      if (meta) {
+        $("#seo-p-title").textContent = seoSection(data.output, "Titles");
+        $("#seo-p-slug").textContent = "example.com/" + seoSection(data.output, "URL Slug").replace(/^\//, "");
+        $("#seo-p-desc").textContent = seoSection(data.output, "Meta Descriptions");
+      }
+      $("#seo-result").hidden = false;
+      copy.textContent = "Copy content";
+      setUsage(data.usage);
+    } catch (err) {
+      msg.textContent = err.message;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Generate with AI";
+    }
+  });
+
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#seo-output").textContent);
+      copy.textContent = "Copied!";
+    } catch (err) {
+      copy.textContent = "Copy failed. Press and hold the text.";
+    }
+  });
+}
+
 // Start page
 loadMe().then(() => {
   if (document.body.dataset.page === "dashboard") {
@@ -336,5 +457,8 @@ loadMe().then(() => {
   }
   if (document.body.dataset.page === "content-studio") {
     contentStudio();
+  }
+  if (document.body.dataset.page === "seo-studio") {
+    seoStudio();
   }
 });

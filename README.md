@@ -12,3 +12,5 @@ Local test: python -m unittest -v test_app
 On Android Termux: bash start.sh (asks for your key once and stores it in a private .env file)
 
 AI Content Studio (/content-studio): YouTube titles, descriptions, scripts and ideas. Uses the same Gemini key and monthly limit.
+
+AI SEO Studio (/seo-studio): 4 website and 4 YouTube SEO tools. Uses the same Gemini key and monthly limit. No search volume or ranking data.

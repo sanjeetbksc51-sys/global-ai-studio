@@ -1,0 +1,42 @@
+<section class="dash">
+  <p><a href="/dashboard">&larr; Back to Dashboard</a></p>
+  <div class="dash-head">
+    <h1>AI SEO Studio</h1>
+    <div class="meter" aria-live="polite">
+      <span id="usage-text">Loading usage</span>
+      <div class="bar"><i id="usage-bar"></i></div>
+    </div>
+  </div>
+  <div class="tabs">
+    <button type="button" class="btn small" data-section="Website SEO">Website SEO</button>
+    <button type="button" class="btn small ghost" data-section="YouTube SEO">YouTube SEO</button>
+  </div>
+  <div class="dash-grid">
+    <form id="seo-form" class="card" novalidate>
+      <label>Tool <select name="tool"></select></label>
+      <div id="seo-fields"></div>
+      <label>Language
+        <select name="language">
+          <option value="en-US">English (US)</option>
+          <option value="en-GB">English (UK)</option>
+          <option value="en-CA">English (Canada)</option>
+          <option value="en-AU">English (Australia)</option>
+          <option value="hi-IN">हिन्दी</option>
+          <option value="hi-Latn">Hinglish</option>
+        </select>
+      </label>
+      <p class="msg" role="alert"></p>
+      <button class="btn" type="submit">Generate with AI</button>
+    </form>
+    <div class="card" id="seo-result" hidden>
+      <h2>Your SEO results</h2>
+      <div id="seo-preview" hidden>
+        <p class="fine">Search preview (illustration only)</p>
+        <p><small id="seo-p-slug"></small><br><strong id="seo-p-title"></strong><br><span id="seo-p-desc"></span></p>
+      </div>
+      <pre id="seo-output"></pre>
+      <button class="btn ghost small" id="seo-copy" type="button">Copy content</button>
+    </div>
+  </div>
+  <p class="fine">Search volume, CPC, keyword difficulty and ranking data are not available. AI suggestions don't guarantee rankings. Saved results appear on your Dashboard.</p>
+</section>
