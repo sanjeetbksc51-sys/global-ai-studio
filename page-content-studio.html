@@ -1,0 +1,69 @@
+<section class="dash">
+  <p><a href="/dashboard">&larr; Back to Dashboard</a></p>
+  <div class="dash-head">
+    <h1>AI Content Studio</h1>
+    <div class="meter" aria-live="polite">
+      <span id="usage-text">Loading usage</span>
+      <div class="bar"><i id="usage-bar"></i></div>
+    </div>
+  </div>
+  <div class="dash-grid">
+    <form id="content-form" class="card" novalidate>
+      <label>
+        What do you want to create?
+        <select name="tool">
+          <option value="titles">YouTube Titles</option>
+          <option value="description">Video Description</option>
+          <option value="script">Video Script</option>
+          <option value="ideas">Content Ideas</option>
+        </select>
+      </label>
+      <label>
+        Video topic
+        <textarea name="topic" rows="4" maxlength="500" required></textarea>
+      </label>
+      <label>
+        Target audience <small>(optional)</small>
+        <input name="audience" maxlength="120">
+      </label>
+      <label>
+        Language
+        <select name="language">
+          <option value="en-US">English (US)</option>
+          <option value="en-GB">English (UK)</option>
+          <option value="en-CA">English (Canada)</option>
+          <option value="en-AU">English (Australia)</option>
+          <option value="hi-IN">हिन्दी</option>
+          <option value="hi-Latn">Hinglish</option>
+        </select>
+      </label>
+      <label>
+        Tone
+        <select name="tone">
+          <option value="Friendly">Friendly</option>
+          <option value="Professional">Professional</option>
+          <option value="Witty">Witty</option>
+          <option value="Inspirational">Inspirational</option>
+          <option value="Direct">Direct</option>
+        </select>
+      </label>
+<div id="length-field" hidden>
+      <label>
+        Script length
+        <select name="length">
+          <option value="1">About 1 minute</option>
+          <option value="5">About 5 minutes</option>
+        </select>
+      </label>
+</div>
+      <p class="msg" role="alert"></p>
+      <button class="btn" type="submit">Generate with AI</button>
+    </form>
+    <div class="card" id="content-result" hidden>
+      <h2>Your content</h2>
+      <pre id="content-output"></pre>
+      <button class="btn ghost small" id="content-copy" type="button">Copy content</button>
+    </div>
+  </div>
+  <p class="fine">Saved results appear in the history on your Dashboard. Check AI output before you publish it.</p>
+</section>

@@ -9,6 +9,7 @@ on:
       - main
       - "feature/**"
       - "upgrade-branch"
+      - phase-3-ai-content-studio
   workflow_dispatch:
 
 permissions:

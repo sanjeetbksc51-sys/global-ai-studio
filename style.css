@@ -35,3 +35,4 @@ footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:1rem;max-wi
 @media(max-width:760px){.menu{display:block}nav{display:none;width:100%;flex-direction:column;align-items:flex-start;padding:.5rem 0}nav.open{display:flex}nav #auth-links{flex-direction:column;align-items:flex-start}
 .split,.plans,.dash-grid,.row3{grid-template-columns:1fr}main{padding-top:1.25rem}}
 @media(prefers-reduced-motion:no-preference){.btn{transition:background .15s}}
+#content-output{overflow-wrap:anywhere}

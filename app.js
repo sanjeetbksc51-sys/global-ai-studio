@@ -287,9 +287,54 @@ async function dashboard() {
   }
 }
 
+// Content Studio
+function contentStudio() {
+  if (!me) {
+    location.href = "/login";
+    return;
+  }
+
+  if (me.usage) setUsage(me.usage);
+
+  const tool = $("#content-form [name=tool]");
+  const showLength = () => {
+    $("#length-field").hidden = tool.value !== "script";
+  };
+  tool.addEventListener("change", showLength);
+  showLength();
+
+  form(
+    "#content-form",
+    "/api/content",
+    data => {
+      $("#content-output").textContent = data.output;
+      $("#content-result").hidden = false;
+      $("#content-copy").textContent = "Copy content";
+      setUsage(data.usage);
+    },
+    data => ({
+      ...fd(data, ["tool", "topic", "audience", "language", "tone"]),
+      length: Number(data.get("length"))
+    })
+  );
+
+  const copy = $("#content-copy");
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#content-output").textContent);
+      copy.textContent = "Copied!";
+    } catch (err) {
+      copy.textContent = "Copy failed. Press and hold the text.";
+    }
+  });
+}
+
 // Start page
 loadMe().then(() => {
   if (document.body.dataset.page === "dashboard") {
     dashboard();
+  }
+  if (document.body.dataset.page === "content-studio") {
+    contentStudio();
   }
 });
