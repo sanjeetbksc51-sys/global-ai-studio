@@ -891,6 +891,13 @@ class H(BaseHTTPRequestHandler):
                     .replace("{{page}}", tpl)
                 )
 
+                # Hide the Google button when Google is not set up.
+                if not google_oauth.oauth_configured():
+                    page = re.sub(
+                        r"<!--google-->.*?<!--/google-->",
+                        "", page, flags=re.S
+                    )
+
                 return self.out(
                     200,
                     page.encode(),
