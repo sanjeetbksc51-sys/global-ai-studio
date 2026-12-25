@@ -826,6 +826,25 @@ class SeoStudioTests(_unittest.TestCase):
         self.assertEqual(self.post(cookie, self.body("outline"))[0], 502)
         self.assertEqual(len(self.history(cookie)), 3)
 
+    def test_subheading_without_text_is_rejected(self):
+        cookie = self.login_cookie()
+        sections = _server.SEO_TOOLS["outline"][3].split("|")
+        good = {s: f"## {s}\nText" for s in sections}
+        for empty in ("### Sub heading", "### One\n\n#### Two\n", "###",
+                      "### Sub heading\n---\n- "):
+            for name in ("Outline", sections[-1]):
+                _server.RATE.clear()
+                self.reply = "\n".join(
+                    {**good, name: f"## {name}\n{empty}"}.values())
+                self.assertEqual(
+                    self.post(cookie, self.body("outline"))[0], 502,
+                    (name, empty))
+        self.assertEqual(self.history(cookie), [])
+        _server.RATE.clear()
+        self.reply = "\r\n".join(
+            f"## {s}\r\n### उप शीर्षक\r\n\r\nनमस्ते" for s in sections)
+        self.assertEqual(self.post(cookie, self.body("outline"))[0], 200)
+
     def test_rate_limit(self):
         cookie = self.login_cookie()
         codes = [self.post(cookie, self.body("meta"))[0] for _ in range(6)]
