@@ -10,15 +10,24 @@ import http.cookiejar
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
+from unittest import mock
 
 
 # --------------------------------------------------
 # TEST ENVIRONMENT
 # --------------------------------------------------
 
-os.environ["APP_ENV"] = "test"
-os.environ.pop("DATABASE_URL", None)
-os.environ.pop("GOOGLE_CLIENT_ID", None)
+# Changes are made when this module's tests start, not at import time, and
+# the whole environment is restored when they finish.
+_ENVIRONMENT = mock.patch.dict(os.environ)
+
+
+def setUpModule():
+    _ENVIRONMENT.start()
+    unittest.addModuleCleanup(_ENVIRONMENT.stop)
+    os.environ["APP_ENV"] = "test"
+    os.environ.pop("DATABASE_URL", None)
+    os.environ.pop("GOOGLE_CLIENT_ID", None)
 
 SEEN = []
 
