@@ -353,7 +353,9 @@ const SEO_OPTIONS = {
   tone: ["Friendly", "Professional", "Witty", "Inspirational", "Direct"],
   length: ["Short", "Medium", "Long"]
 };
-
+function cleanSeoOutput(text) {
+  return String(text || "").replace(/^#{1,6}[ \t]+/gm, "");
+}
 function seoSection(text, name) {
   const part = text.split("## " + name)[1] || "";
   const line = part.split("\n").map(s => s.trim()).find(Boolean) || "";
@@ -422,7 +424,7 @@ function seoStudio() {
     try {
       const data = await api("/api/seo", Object.fromEntries(new FormData(f)));
       const meta = used === "meta";
-      $("#seo-output").textContent = data.output;
+      $("#seo-output").textContent = cleanSeoOutput(data.output);
       $("#seo-preview").hidden = !meta;
       if (meta) {
         $("#seo-p-title").textContent = seoSection(data.output, "Titles");
