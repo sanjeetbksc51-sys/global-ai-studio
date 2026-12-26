@@ -324,6 +324,9 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             self.assertEqual(status, 200, result)
         _, result = self.request("/api/brand")
         self.assertEqual(result["profile"]["business_name"], "Second name")
+        for bad in ("ab\x00cd", "ab\ud800cd"):
+            status, result = self.request("/api/brand", {"business_name": bad})
+            self.assertEqual(status, 400, result)
         status, result = self.request("/api/brand/delete", {"confirm": True})
         self.assertEqual(status, 200, result)
         _, result = self.request("/api/brand")

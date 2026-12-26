@@ -1046,9 +1046,111 @@ class BrandVoiceTests(_unittest.TestCase):
         self.assertEqual(codes, [200] * 5 + [429])
         self.assertIn("Acme Bakery", b("/api/brand")[1])
 
+    def test_invalid_characters_are_rejected(self):
+        a = self.client("a@example.com")
+        a("/api/brand", self.PROFILE)
+        for field in _server.BRAND_LIMITS:
+            for bad in ("ab\x00cd", "ab\ud800cd", "ab\udfffcd"):
+                _server.RATE.clear()
+                status, text = a("/api/brand", {"business_name": "Changed", field: bad})
+                self.assertEqual(status, 400, (field, repr(bad)))
+                self.assertIn("invalid characters", text)
+        self.assertIn("Acme Bakery", a("/api/brand")[1])
+        _server.RATE.clear()
+        self.assertEqual(a("/api/brand", {"business_name": "Caf\u00e9 \U0001F35E"})[0], 200)
+
     def test_page_requires_login(self):
         page = self.client()("/brand-voice")[1]
         self.assertNotIn('id="brand-form"', page)
+
+
+class FrontendTests(_unittest.TestCase):
+    """Runs parts of app.js in Node with a minimal fake page."""
+
+    FAKE_PAGE = r"""
+const src = require("fs").readFileSync("app.js", "utf8");
+const between = (a, b) => src.slice(src.indexOf(a), src.indexOf(b));
+const element = () => ({ on: {}, elements: {}, dataset: {}, classList: { toggle() {} },
+  addEventListener(type, fn) { this.on[type] = fn; }, reset() {},
+  append() {}, add() {}, setAttribute() {} });
+const page = {};
+const $ = s => page[s] || (page[s] = element());
+const document = { createElement: element, querySelectorAll: () => [] };
+const calls = [];
+"""
+
+    BRAND = FAKE_PAGE + r"""
+let finish;
+const api = (url, body) => body === undefined
+  ? Promise.resolve({ profile: { business_name: "A" } })
+  : new Promise((ok, fail) => { calls.push(url); finish = { ok, fail }; });
+const brandVoice = new Function("$", "api", "me", "confirm", "FormData", "location",
+  between("async function brandVoice()", "// Start page") + "; return brandVoice;")(
+  $, api, {}, () => true, function () { return []; }, {});
+
+(async () => {
+  await brandVoice();
+  const form = $("#brand-form"), save = $("button[type=submit]"),
+        del = $("#brand-delete"), log = [];
+  const submit = () => form.on.submit({ preventDefault() {} });
+  const remove = () => del.on.click();
+  const state = () => log.push([save.disabled, del.disabled, calls.length]);
+  for (const [first, second, outcome] of [
+      [submit, remove, "ok"], [remove, submit, "ok"],
+      [submit, remove, "fail"], [remove, submit, "fail"]]) {
+    const running = first();
+    second();
+    first();
+    state();
+    finish[outcome](new Error("x"));
+    await running;
+    state();
+  }
+  console.log(JSON.stringify(log));
+})();
+"""
+
+    SEO = FAKE_PAGE + r"""
+const form = $("#seo-form");
+form.elements.tool = Object.assign(element(), { value: "meta" });
+const api = async url => { calls.push(url); return { output:
+  "## Titles\nA title\n## Meta Descriptions\nText\n## URL Slug\nslug", usage: {} }; };
+const seoStudio = new Function("$", "api", "me", "document", "setUsage", "location",
+  "Option", "FormData",
+  between("// SEO Studio", "// Brand Voice") + "; return seoStudio;")(
+  $, api, {}, document, () => {}, {}, function () {}, function () { return []; });
+
+(async () => {
+  seoStudio();
+  await form.on.submit({ preventDefault() {} });
+  console.log(JSON.stringify([calls, $(".msg").textContent || "",
+    $("#seo-result").hidden, $("#seo-p-title").textContent,
+    $("button[type=submit]").disabled]));
+})();
+"""
+
+    def node(self, *args):
+        import os, subprocess
+        result = subprocess.run(
+            ["node", *args], capture_output=True, text=True, timeout=30,
+            cwd=os.path.dirname(os.path.abspath(__file__)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_app_js_has_no_syntax_error(self):
+        self.node("--check", "app.js")
+
+    def test_seo_submit_works(self):
+        import json
+        self.assertEqual(json.loads(self.node("-e", self.SEO)),
+                         [["/api/seo"], "", False, "A title", False])
+
+    def test_save_and_delete_never_overlap(self):
+        import json
+        expected = []
+        for number in range(1, 5):
+            expected += [[True, True, number], [False, False, number]]
+        self.assertEqual(json.loads(self.node("-e", self.BRAND)), expected)
 
 
 class RateCleanupTests(_unittest.TestCase):
