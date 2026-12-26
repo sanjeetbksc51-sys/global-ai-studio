@@ -1299,15 +1299,20 @@ class H(BaseHTTPRequestHandler):
                 return self.err(429, "Please wait a minute and try again.")
 
             values = {}
-            for field, most in BRAND_LIMITS.items():
-                value = d.get(field, "")
-                label = field.replace("_", " ")
-                if isinstance(value, str):
-                    # Browsers send new lines as CRLF but count them as one.
-                    value = value.replace("\r\n", "\n").strip()
-                if not isinstance(value, str) or len(value) > most:
-                    return self.err(400, f"Check {label} (up to {most} characters).")
-                values[field] = value
+for field, most in BRAND_LIMITS.items():
+    value = d.get(field, "")
+    label = field.replace("_", " ")
+    if isinstance(value, str):
+        # Browsers send new lines as CRLF but count them as one.
+        value = value.replace("\r\n", "\n").strip()
+
+        # Reject NUL and invalid Unicode characters.
+        if "\x00" in value or any("\ud800" <= c <= "\udfff" for c in value):
+            return self.err(400, f"Remove invalid characters from {label}.")
+
+    if not isinstance(value, str) or len(value) > most:
+        return self.err(400, f"Check {label} (up to {most} characters).")
+    values[field] = value
 
             if len(values["business_name"]) < 2:
                 return self.err(400, "Enter your business name.")
