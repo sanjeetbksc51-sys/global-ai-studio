@@ -452,15 +452,121 @@ function seoStudio() {
   });
 }
 
+// Brand Voice
+async function savedBrand() {
+  try {
+    return (await api("/api/brand")).profile;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Pre-select the saved tone and language; the user's own choice always wins.
+async function useBrandDefaults(selector) {
+  const f = $(selector);
+  if (!f) return;
+  const chosen = {};
+  f.addEventListener("change", e => {
+    if (e.target.name === "tone" || e.target.name === "language") {
+      chosen[e.target.name] = e.target.value;
+    }
+  });
+
+  const profile = await savedBrand();
+  if (!profile) return;
+
+  const apply = () => {
+    for (const name of ["tone", "language"]) {
+      const select = f.elements[name];
+      const value = Object.prototype.hasOwnProperty.call(chosen, name)
+        ? chosen[name]
+        : profile[name];
+      if (select && [...select.options].some(o => o.value === value)) {
+        select.value = value;
+      }
+    }
+  };
+  apply();
+
+  // SEO Studio rebuilds some menus when the tool or section changes.
+  f.addEventListener("change", e => {
+    if (e.target.name === "tool") apply();
+  });
+  document.querySelectorAll("[data-section]").forEach(b =>
+    b.addEventListener("click", apply));
+}
+
+async function brandVoice() {
+  if (!me) {
+    location.href = "/login";
+    return;
+  }
+  const f = $("#brand-form");
+  const button = $("button[type=submit]", f);
+  const msg = $(".msg", f);
+  const status = $("#brand-status");
+  const remove = $("#brand-delete");
+  const removeBox = $("#brand-delete-box");
+
+  f.addEventListener("submit", async e => {
+    e.preventDefault();
+    msg.textContent = status.textContent = "";
+    button.disabled = true;
+    try {
+      await api("/api/brand", Object.fromEntries(new FormData(f)));
+      status.textContent = "Brand voice saved.";
+      removeBox.hidden = false;
+    } catch (err) {
+      msg.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  remove.addEventListener("click", async () => {
+    if (!confirm("Delete your saved brand voice? This cannot be undone.")) return;
+    msg.textContent = status.textContent = "";
+    button.disabled = remove.disabled = true;
+    try {
+      await api("/api/brand/delete", { confirm: true });
+      f.reset();
+      removeBox.hidden = true;
+      status.textContent = "Brand voice deleted.";
+    } catch (err) {
+      msg.textContent = err.message;
+    } finally {
+      button.disabled = remove.disabled = false;
+    }
+  });
+
+  // Saving stays off until loading ends, so it cannot wipe a saved profile.
+  try {
+    const { profile } = await api("/api/brand");
+    for (const [name, value] of Object.entries(profile || {})) {
+      if (f.elements[name]) f.elements[name].value = value || "";
+    }
+    button.disabled = false;
+    removeBox.hidden = !profile;
+  } catch (err) {
+    msg.textContent = "Could not load your brand voice. Please refresh.";
+  }
+}
+
 // Start page
 loadMe().then(() => {
+  if (document.body.dataset.page === "brand-voice") {
+    brandVoice();
+  }
   if (document.body.dataset.page === "dashboard") {
     dashboard();
+    useBrandDefaults("#gen-form");
   }
   if (document.body.dataset.page === "content-studio") {
     contentStudio();
+    useBrandDefaults("#content-form");
   }
   if (document.body.dataset.page === "seo-studio") {
     seoStudio();
+    useBrandDefaults("#seo-form");
   }
 });
