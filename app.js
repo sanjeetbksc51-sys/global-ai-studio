@@ -414,10 +414,12 @@ function seoStudio() {
   section("Website SEO");
 
   f.addEventListener("submit", async e => {
-    e.preventDefault();
-    const used = tool.value;
-    msg.textContent = "";
-    button.disabled = true;
+  e.preventDefault();
+
+  if (busy) return;
+
+  msg.textContent = status.textContent = "";
+  setBusy(true);
     button.textContent = "Generating...";
     $("#seo-result").hidden = true;
 
@@ -501,6 +503,7 @@ async function brandVoice() {
     location.href = "/login";
     return;
   }
+
   const f = $("#brand-form");
   const button = $("button[type=submit]", f);
   const msg = $(".msg", f);
@@ -508,10 +511,24 @@ async function brandVoice() {
   const remove = $("#brand-delete");
   const removeBox = $("#brand-delete-box");
 
+  // Only one save or delete may run at a time.
+  let busy = false;
+
+  const setBusy = value => {
+    busy = value;
+    button.disabled = value;
+    remove.disabled = value;
+  };
+
   f.addEventListener("submit", async e => {
     e.preventDefault();
-    msg.textContent = status.textContent = "";
-    button.disabled = true;
+
+    if (busy) return;
+
+    msg.textContent = "";
+    status.textContent = "";
+    setBusy(true);
+
     try {
       await api("/api/brand", Object.fromEntries(new FormData(f)));
       status.textContent = "Brand voice saved.";
@@ -519,9 +536,50 @@ async function brandVoice() {
     } catch (err) {
       msg.textContent = err.message;
     } finally {
-      button.disabled = false;
+      setBusy(false);
     }
   });
+
+  remove.addEventListener("click", async () => {
+    if (busy || !confirm("Delete your saved brand voice? This cannot be undone.")) {
+      return;
+    }
+
+    msg.textContent = "";
+    status.textContent = "";
+    setBusy(true);
+
+    try {
+      await api("/api/brand/delete", { confirm: true });
+      f.reset();
+      removeBox.hidden = true;
+      status.textContent = "Brand voice deleted.";
+    } catch (err) {
+      msg.textContent = err.message;
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  // Load saved profile before allowing changes.
+  setBusy(true);
+
+  try {
+    const { profile } = await api("/api/brand");
+
+    for (const [name, value] of Object.entries(profile || {})) {
+      if (f.elements[name]) {
+        f.elements[name].value = value || "";
+      }
+    }
+
+    removeBox.hidden = !profile;
+  } catch (err) {
+    msg.textContent = "Could not load your brand voice. Please refresh.";
+  } finally {
+    setBusy(false);
+  }
+}
 
   remove.addEventListener("click", async () => {
     if (!confirm("Delete your saved brand voice? This cannot be undone.")) return;
