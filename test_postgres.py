@@ -317,6 +317,21 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
 
         self.assertEqual(sorted(codes), [200, 200, 429, 429, 429])
 
+    def test_brand_profile_save_and_update(self):
+        self.assertEqual(self.register_user()[0], 201)
+        for name in ("First name", "Second name"):
+            status, result = self.request("/api/brand", {"business_name": name})
+            self.assertEqual(status, 200, result)
+        _, result = self.request("/api/brand")
+        self.assertEqual(result["profile"]["business_name"], "Second name")
+        for bad in ("ab\x00cd", "ab\ud800cd"):
+            status, result = self.request("/api/brand", {"business_name": bad})
+            self.assertEqual(status, 400, result)
+        status, result = self.request("/api/brand/delete", {"confirm": True})
+        self.assertEqual(status, 200, result)
+        _, result = self.request("/api/brand")
+        self.assertIsNone(result["profile"])
+
     def test_contact_message_is_saved(self):
         status, result = self.request(
             "/api/contact",

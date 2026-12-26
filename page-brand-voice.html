@@ -1,0 +1,25 @@
+<section class="dash">
+  <p><a href="/dashboard">&larr; Back to Dashboard</a></p>
+  <h1>Brand Voice Studio</h1>
+  <p class="fine">Used by AI Marketing Writer, Content Studio and SEO Studio. The tone and language selected on each tool take priority.</p>
+  <form id="brand-form" class="card" novalidate>
+    <label>Business name
+      <input name="business_name" maxlength="100" required></label>
+    <label>Business category
+      <input name="category" maxlength="100"></label>
+    <label>Target audience
+      <textarea name="audience" rows="3" maxlength="300"></textarea></label>
+    <label>Brand personality
+      <textarea name="personality" rows="3" maxlength="300"></textarea></label>
+    <label>Brand tone <select name="tone"><option value="">No preference</option><option>Professional</option><option>Friendly</option><option>Witty</option><option>Inspirational</option><option>Direct</option></select></label>
+    <label>Content language <select name="language"><option value="">No preference</option><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="en-CA">English (Canada)</option><option value="en-AU">English (Australia)</option><option value="hi-IN">Hindi</option><option value="hi-Latn">Hinglish</option></select></label>
+    <label>Key phrases
+      <textarea name="key_phrases" rows="3" maxlength="500"></textarea></label>
+    <label>Words to avoid
+      <textarea name="avoid_words" rows="3" maxlength="500"></textarea></label>
+    <p class="msg" role="alert"></p>
+    <p id="brand-status" role="status"></p>
+    <button class="btn" type="submit" disabled>Save brand voice</button>
+    <p id="brand-delete-box" hidden><button class="btn ghost" type="button" id="brand-delete">Delete brand voice</button></p>
+  </form>
+</section>

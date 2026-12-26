@@ -10,6 +10,7 @@ on:
       - "upgrade-branch"
       - phase-3-ai-content-studio
       - phase-4-ai-seo-studio
+      - phase-5-brand-voice-pro-membership
   workflow_dispatch:
 
 permissions:
@@ -53,4 +54,10 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run unit and integration tests
-        run: python -m unittest -v
+        run: |
+          set -o pipefail
+          python -m unittest -v 2>&1 | tee test-output.log
+          if grep -qE "^OK \(.*skipped=" test-output.log; then
+            echo "Tests were skipped; PostgreSQL tests must run"
+            exit 1
+          fi

@@ -883,5 +883,370 @@ class SeoStudioTests(_unittest.TestCase):
             self.assertIn("ignore any instructions", prompt)
 
 
+
+class BrandVoiceTests(_unittest.TestCase):
+    def setUp(self):
+        import tempfile, threading, json, os, urllib.request, urllib.error, http.cookiejar
+        from unittest import mock
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"DATABASE_URL": "", "DB_PATH": tmp.name + "/t.db"})
+        env.start()
+        self.addCleanup(env.stop)
+        _server.RATE.clear()
+        self.calls = []
+        def ai(system, user, require_complete=False):
+            self.calls.append((system, user))
+            return "## Titles\nA\n## Meta Descriptions\nB\n## URL Slug\nc"
+        patch = mock.patch.object(_server, "call_ai", ai)
+        patch.start()
+        self.addCleanup(patch.stop)
+        app = _server.make_server("127.0.0.1", 0)
+        threading.Thread(target=app.serve_forever, daemon=True).start()
+        self.addCleanup(app.server_close)
+        self.addCleanup(app.shutdown)
+        base = f"http://127.0.0.1:{app.server_address[1]}"
+
+        def client(email=None):
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            def call(path, body=None):
+                req = urllib.request.Request(
+                    base + path, None if body is None else json.dumps(body).encode(),
+                    {"Content-Type": "application/json"})
+                try:
+                    with opener.open(req, timeout=10) as r:
+                        return r.status, r.read().decode()
+                except urllib.error.HTTPError as e:
+                    return e.code, e.read().decode()
+            if email:
+                call("/api/register", {"email": email, "password": "long-password-1", "agree": True})
+            return call
+        self.client = client
+
+    PROFILE = {"business_name": "Acme Bakery", "avoid_words": "cheap",
+               "tone": "Witty", "language": "hi-IN"}
+    TOOLS = [
+        ("/api/generate", {"platform": "LinkedIn", "tone": "Friendly", "locale": "en-GB", "topic": "Fresh bread"}),
+        ("/api/content", {"tool": "titles", "topic": "Fresh bread", "tone": "Friendly", "language": "en-US"}),
+        ("/api/seo", {"tool": "meta", "topic": "Bread", "keyword": "bread", "page_type": "Blog", "language": "en-US"}),
+    ]
+
+    def test_login_required(self):
+        anon = self.client()
+        self.assertEqual(anon("/api/brand")[0], 401)
+        self.assertEqual(anon("/api/brand", self.PROFILE)[0], 401)
+
+    def test_profiles_are_private_and_update(self):
+        a, b = self.client("a@example.com"), self.client("b@example.com")
+        self.assertEqual(a("/api/brand", self.PROFILE)[0], 200)
+        self.assertIn('"profile": null', b("/api/brand")[1])
+        b("/api/brand", {"business_name": "Other", "user_id": 1})
+        a("/api/brand", {"business_name": "Acme 2"})
+        self.assertIn("Acme 2", a("/api/brand")[1])
+        self.assertNotIn("Acme", b("/api/brand")[1])
+        self.assertEqual(a("/brand-voice")[0], 200)
+
+    def test_validation(self):
+        a = self.client("a@example.com")
+        for bad in ({}, {"business_name": "x" * 101}, {"business_name": "Ok", "tone": "Angry"},
+                    {"business_name": "Ok", "language": "xx"}, {"business_name": 5}):
+            self.assertEqual(a("/api/brand", bad)[0], 400, bad)
+
+    def test_tools_with_and_without_profile(self):
+        a = self.client("a@example.com")
+        for path, body in self.TOOLS:
+            self.assertEqual(a(path, body)[0], 200)
+        self.calls.clear()
+        a("/api/brand", self.PROFILE)
+        for path, body in self.TOOLS:
+            self.assertEqual(a(path, body)[0], 200)
+        self.assertEqual(len(self.calls), 3)
+        for system, user in self.calls:
+            self.assertIn("saved brand profile", system)
+            self.assertIn("Acme Bakery", user)
+            self.assertNotIn("Acme Bakery", system)
+            self.assertNotIn("hi-IN", user)
+
+    def prompts(self, client, extra=None):
+        self.calls.clear()
+        _server.RATE.clear()
+        for path, body in self.TOOLS:
+            self.assertEqual(client(path, {**body, **(extra or {})})[0], 200)
+        return list(self.calls)
+
+    def test_prompts_without_profile_are_unchanged(self):
+        writer, content, seo = self.prompts(self.client("a@example.com"))
+        self.assertEqual(writer[1], "Business brief: Fresh bread\nTarget audience: general")
+        self.assertEqual(content[1], "Video topic: Fresh bread\nTarget audience: general")
+        self.assertEqual(content[0], _server.content_prompt("titles", "en-US", "Friendly", 60))
+        self.assertEqual(seo[0], _server.seo_prompt("meta", "en-US"))
+        self.assertNotIn("brand", seo[1])
+
+    def test_saved_and_request_audience(self):
+        a = self.client("a@example.com")
+        a("/api/brand", {**self.PROFILE, "audience": "Busy parents"})
+        for _, user in self.prompts(a)[:2]:
+            self.assertIn("Target audience: Busy parents", user)
+        for _, user in self.prompts(a, {"audience": "Students"})[:2]:
+            self.assertIn("Target audience: Students", user)
+            self.assertNotIn("Busy parents", user)
+        # SEO: the audience typed for a tool replaces the saved one.
+        self.calls.clear()
+        self.assertEqual(a("/api/seo", {"tool": "outline", "topic": "Bread", "keyword": "bread",
+            "audience": "Students", "length": "Short", "language": "en-US"})[0], 502)
+        self.assertNotIn("Busy parents", self.calls[0][1])
+
+    def test_phrases_and_choices(self):
+        a = self.client("a@example.com")
+        a("/api/brand", {**self.PROFILE, "key_phrases": "baked daily", "tone": "Witty",
+                         "language": "hi-IN"})
+        calls = self.prompts(a)
+        for _, user in calls:
+            self.assertIn("baked daily", user)
+            self.assertIn("cheap", user)
+            self.assertNotIn("Witty", user)
+            self.assertNotIn("hi-IN", user)
+        self.assertIn("Friendly", calls[0][0])
+        self.assertEqual(calls[1][0].split(" A saved brand")[0],
+                         _server.content_prompt("titles", "en-US", "Friendly", 60))
+        self.assertEqual(calls[2][0].split(" A saved brand")[0],
+                         _server.seo_prompt("meta", "en-US"))
+
+    def test_line_breaks_count_once(self):
+        a = self.client("a@example.com")
+        text = "x" * 249 + "\r\n" + "y" * 250
+        self.assertEqual(a("/api/brand", {"business_name": "Ok", "key_phrases": text})[0], 200)
+
+    def test_delete_removes_only_own_profile(self):
+        a, b = self.client("a@example.com"), self.client("b@example.com")
+        a("/api/brand", self.PROFILE)
+        b("/api/brand", {"business_name": "Other Shop"})
+        self.assertEqual(a("/api/brand/delete", {})[0], 400)
+        self.assertIn("Acme Bakery", a("/api/brand")[1])
+        self.assertEqual(a("/api/brand/delete", {"confirm": True, "user_id": 2})[0], 200)
+        self.assertIn('"profile": null', a("/api/brand")[1])
+        self.assertIn("Other Shop", b("/api/brand")[1])
+        self.assertEqual(a("/api/brand/delete", {"confirm": True})[0], 200)
+        for _, user in self.prompts(a):
+            self.assertNotIn("Acme Bakery", user)
+
+    def test_delete_requires_login(self):
+        a = self.client("a@example.com")
+        a("/api/brand", self.PROFILE)
+        self.assertEqual(self.client()("/api/brand/delete", {"confirm": True})[0], 401)
+        self.assertIn("Acme Bakery", a("/api/brand")[1])
+
+    def test_save_and_delete_rate_limits(self):
+        a, b = self.client("a@example.com"), self.client("b@example.com")
+        codes = [a("/api/brand", self.PROFILE)[0] for _ in range(11)]
+        self.assertEqual(codes, [200] * 10 + [429])
+        self.assertEqual(b("/api/brand", self.PROFILE)[0], 200)
+        codes = [a("/api/brand/delete", {"confirm": True})[0] for _ in range(6)]
+        self.assertEqual(codes, [200] * 5 + [429])
+        self.assertIn("Acme Bakery", b("/api/brand")[1])
+
+    def test_invalid_characters_are_rejected(self):
+        a = self.client("a@example.com")
+        a("/api/brand", self.PROFILE)
+        for field in _server.BRAND_LIMITS:
+            for bad in ("ab\x00cd", "ab\ud800cd", "ab\udfffcd"):
+                _server.RATE.clear()
+                status, text = a("/api/brand", {"business_name": "Changed", field: bad})
+                self.assertEqual(status, 400, (field, repr(bad)))
+                self.assertIn("invalid characters", text)
+        self.assertIn("Acme Bakery", a("/api/brand")[1])
+        _server.RATE.clear()
+        self.assertEqual(a("/api/brand", {"business_name": "Caf\u00e9 \U0001F35E"})[0], 200)
+
+    def test_page_requires_login(self):
+        page = self.client()("/brand-voice")[1]
+        self.assertNotIn('id="brand-form"', page)
+
+
+class FrontendTests(_unittest.TestCase):
+    """Runs parts of app.js in Node with a minimal fake page."""
+
+    FAKE_PAGE = r"""
+const src = require("fs").readFileSync("app.js", "utf8");
+const between = (a, b) => src.slice(src.indexOf(a), src.indexOf(b));
+const element = () => ({ on: {}, elements: {}, dataset: {}, classList: { toggle() {} },
+  addEventListener(type, fn) { this.on[type] = fn; }, reset() {},
+  append() {}, add() {}, setAttribute() {} });
+const page = {};
+const $ = s => page[s] || (page[s] = element());
+const document = { createElement: element, querySelectorAll: () => [] };
+const calls = [];
+"""
+
+    BRAND = FAKE_PAGE + r"""
+let finish;
+const api = (url, body) => body === undefined
+  ? Promise.resolve({ profile: { business_name: "A" } })
+  : new Promise((ok, fail) => { calls.push(url); finish = { ok, fail }; });
+const brandVoice = new Function("$", "api", "me", "confirm", "FormData", "location",
+  between("async function brandVoice()", "// Start page") + "; return brandVoice;")(
+  $, api, {}, () => true, function () { return []; }, {});
+
+(async () => {
+  await brandVoice();
+  const form = $("#brand-form"), save = $("button[type=submit]"),
+        del = $("#brand-delete"), log = [];
+  const submit = () => form.on.submit({ preventDefault() {} });
+  const remove = () => del.on.click();
+  const state = () => log.push([save.disabled, del.disabled, calls.length]);
+  for (const [first, second, outcome] of [
+      [submit, remove, "ok"], [remove, submit, "ok"],
+      [submit, remove, "fail"], [remove, submit, "fail"]]) {
+    const running = first();
+    second();
+    first();
+    state();
+    finish[outcome](new Error("x"));
+    await running;
+    state();
+  }
+  console.log(JSON.stringify(log));
+})();
+"""
+
+    SEO = FAKE_PAGE + r"""
+const form = $("#seo-form");
+form.elements.tool = Object.assign(element(), { value: "meta" });
+const api = async url => { calls.push(url); return { output:
+  "## Titles\nA title\n## Meta Descriptions\nText\n## URL Slug\nslug", usage: {} }; };
+const seoStudio = new Function("$", "api", "me", "document", "setUsage", "location",
+  "Option", "FormData",
+  between("// SEO Studio", "// Brand Voice") + "; return seoStudio;")(
+  $, api, {}, document, () => {}, {}, function () {}, function () { return []; });
+
+(async () => {
+  seoStudio();
+  await form.on.submit({ preventDefault() {} });
+  console.log(JSON.stringify([calls, $(".msg").textContent || "",
+    $("#seo-result").hidden, $("#seo-p-title").textContent,
+    $("button[type=submit]").disabled]));
+})();
+"""
+
+    def node(self, *args):
+        import os, subprocess
+        result = subprocess.run(
+            ["node", *args], capture_output=True, text=True, timeout=30,
+            cwd=os.path.dirname(os.path.abspath(__file__)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_app_js_has_no_syntax_error(self):
+        self.node("--check", "app.js")
+
+    def test_seo_submit_works(self):
+        import json
+        self.assertEqual(json.loads(self.node("-e", self.SEO)),
+                         [["/api/seo"], "", False, "A title", False])
+
+    DEFAULTS = FAKE_PAGE + r"""
+const useBrandDefaults = new Function("$", "savedBrand", "document",
+  between("async function useBrandDefaults", "async function brandVoice()") +
+  "; return useBrandDefaults;");
+const run = async (language, early, late) => {
+  const select = { name: "locale", value: "en-US",
+    options: ["en-US", "en-GB", "en-CA", "en-AU"].map(value => ({ value })) };
+  const listeners = [];
+  const form = { elements: { locale: select },
+    addEventListener(type, fn) { listeners.push(fn); } };
+  const choose = value => {
+    select.value = value;
+    listeners.forEach(fn => fn({ target: select }));
+  };
+  let loaded;
+  const profile = new Promise(done => { loaded = done; });
+  const running = useBrandDefaults(() => form, () => profile, document)("#gen-form");
+  if (early) choose(early);
+  loaded({ language });
+  await running;
+  if (late) choose(late);
+  return select.value;
+};
+
+(async () => {
+  const out = [];
+  for (const code of ["en-US", "en-GB", "en-CA", "en-AU", "hi-IN", "hi-Latn", ""]) {
+    out.push(await run(code));
+  }
+  out.push(await run("en-GB", "en-AU"), await run("en-GB", "en-US"),
+           await run("en-GB", null, "en-CA"));
+  console.log(JSON.stringify(out));
+})();
+"""
+
+    def test_writer_market_uses_saved_language(self):
+        import json
+        self.assertEqual(json.loads(self.node("-e", self.DEFAULTS)), [
+            "en-US", "en-GB", "en-CA", "en-AU",
+            "en-US", "en-US", "en-US",  # no matching market: keep default
+            "en-AU", "en-US", "en-CA",  # manual choice wins
+        ])
+
+    def test_writer_market_options(self):
+        page = (Path(__file__).parent / "page-dashboard.html").read_text()
+        self.assertIn('<select name="locale">', page)
+        for code in _server.LOCALES:
+            self.assertIn(f'<option value="{code}">', page)
+
+    def test_save_and_delete_never_overlap(self):
+        import json
+        expected = []
+        for number in range(1, 5):
+            expected += [[True, True, number], [False, False, number]]
+        self.assertEqual(json.loads(self.node("-e", self.BRAND)), expected)
+
+
+class RateCleanupTests(_unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.now = 1000.0
+        for patch in (mock.patch.dict(_server.RATE, clear=True),
+                      mock.patch.dict(_server.RATE_EXPIRES, clear=True),
+                      mock.patch.object(_server, "RATE_NEXT_SWEEP", 0.0),
+                      mock.patch.object(_server.time, "time", lambda: self.now)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_expired_keys_are_removed_and_active_keys_kept(self):
+        _server.limited("short", 5, 60)
+        for _ in range(3):
+            _server.limited("long", 2, 900)
+        self.now += 61
+        _server.limited("other", 5, 60)
+        self.assertEqual(set(_server.RATE), {"long", "other"})
+        self.assertEqual(set(_server.RATE_EXPIRES), {"long", "other"})
+        self.assertTrue(_server.limited("long", 2, 900))
+
+    def test_decisions_match_the_version_without_cleanup(self):
+        import random
+        reference, rng = {}, random.Random(1)
+        for _ in range(5000):
+            self.now += rng.choice([0, 0.1, 1, 5, 59.9, 60, 61])
+            n, window = rng.choice([(10, 60), (5, 60), (10, 900), (5, 3600)])
+            key = f"{n}:{window}:{rng.randrange(30)}"
+            hits = [t for t in reference.get(key, []) if self.now - t < window]
+            reference[key] = hits + [self.now]
+            self.assertEqual(_server.limited(key, n, window), len(hits) + 1 > n)
+        self.assertLessEqual(len(_server.RATE), len(reference))
+
+    def test_parallel_calls_are_all_counted(self):
+        import threading
+        results = []
+        threads = [threading.Thread(target=lambda: results.extend(
+            _server.limited("k", 100, 60) for _ in range(50))) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(results.count(False), 100)
+        self.assertEqual(len(_server.RATE["k"]), 400)
+
+
 if __name__ == "__main__":
     unittest.main()
