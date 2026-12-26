@@ -467,7 +467,7 @@ async function useBrandDefaults(selector) {
   if (!f) return;
   const chosen = {};
   f.addEventListener("change", e => {
-    if (e.target.name === "tone" || e.target.name === "language") {
+    if (["tone", "language", "locale"].includes(e.target.name)) {
       chosen[e.target.name] = e.target.value;
     }
   });
@@ -476,11 +476,12 @@ async function useBrandDefaults(selector) {
   if (!profile) return;
 
   const apply = () => {
-    for (const name of ["tone", "language"]) {
+    for (const name of ["tone", "language", "locale"]) {
       const select = f.elements[name];
       const value = Object.prototype.hasOwnProperty.call(chosen, name)
         ? chosen[name]
-        : profile[name];
+        // Marketing Writer calls the saved language "locale" (Market).
+        : profile[name === "locale" ? "language" : name];
       if (select && [...select.options].some(o => o.value === value)) {
         select.value = value;
       }

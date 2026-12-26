@@ -1145,6 +1145,55 @@ const seoStudio = new Function("$", "api", "me", "document", "setUsage", "locati
         self.assertEqual(json.loads(self.node("-e", self.SEO)),
                          [["/api/seo"], "", False, "A title", False])
 
+    DEFAULTS = FAKE_PAGE + r"""
+const useBrandDefaults = new Function("$", "savedBrand", "document",
+  between("async function useBrandDefaults", "async function brandVoice()") +
+  "; return useBrandDefaults;");
+const run = async (language, early, late) => {
+  const select = { name: "locale", value: "en-US",
+    options: ["en-US", "en-GB", "en-CA", "en-AU"].map(value => ({ value })) };
+  const listeners = [];
+  const form = { elements: { locale: select },
+    addEventListener(type, fn) { listeners.push(fn); } };
+  const choose = value => {
+    select.value = value;
+    listeners.forEach(fn => fn({ target: select }));
+  };
+  let loaded;
+  const profile = new Promise(done => { loaded = done; });
+  const running = useBrandDefaults(() => form, () => profile, document)("#gen-form");
+  if (early) choose(early);
+  loaded({ language });
+  await running;
+  if (late) choose(late);
+  return select.value;
+};
+
+(async () => {
+  const out = [];
+  for (const code of ["en-US", "en-GB", "en-CA", "en-AU", "hi-IN", "hi-Latn", ""]) {
+    out.push(await run(code));
+  }
+  out.push(await run("en-GB", "en-AU"), await run("en-GB", "en-US"),
+           await run("en-GB", null, "en-CA"));
+  console.log(JSON.stringify(out));
+})();
+"""
+
+    def test_writer_market_uses_saved_language(self):
+        import json
+        self.assertEqual(json.loads(self.node("-e", self.DEFAULTS)), [
+            "en-US", "en-GB", "en-CA", "en-AU",
+            "en-US", "en-US", "en-US",  # no matching market: keep default
+            "en-AU", "en-US", "en-CA",  # manual choice wins
+        ])
+
+    def test_writer_market_options(self):
+        page = (Path(__file__).parent / "page-dashboard.html").read_text()
+        self.assertIn('<select name="locale">', page)
+        for code in _server.LOCALES:
+            self.assertIn(f'<option value="{code}">', page)
+
     def test_save_and_delete_never_overlap(self):
         import json
         expected = []
