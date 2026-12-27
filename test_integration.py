@@ -1,6 +1,7 @@
 """HTTP tests for the three Studios with a local fake Gemini. SQLite only."""
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -28,12 +29,16 @@ STUDIOS = [
 ]
 
 
+CALLS = []
+
+
 class Gemini(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
+        CALLS.append(1)
         body = json.dumps({"candidates": [{
             "content": {"parts": [{"text": TEXT}]},
             "finishReason": "STOP"}]}).encode()
@@ -68,6 +73,7 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         server.RATE.clear()
         MODE["status"] = 200
+        CALLS.clear()
         self.cookie = ""
         code, _ = self.call("/api/register", {
             "email": "a@example.com", "password": "long-password-1",
@@ -90,6 +96,53 @@ class IntegrationTests(unittest.TestCase):
 
     def me(self):
         return self.call("/api/me")[1]
+
+    def pending(self):
+        conn = sqlite3.connect(os.environ["DB_PATH"])
+        try:
+            return conn.execute(
+                "SELECT COUNT(*) FROM quota_reservations").fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_ten_succeed_then_blocked_before_gemini(self):
+        for i in range(10):
+            path, data = STUDIOS[i % 3]
+            server.RATE.clear()  # per-minute limit is tested elsewhere
+            self.assertEqual(self.call(path, data)[0], 200, (i, path))
+        self.assertEqual(len(CALLS), 10)
+        for path, data in STUDIOS:
+            server.RATE.clear()
+            code, body = self.call(path, data)
+            self.assertEqual(code, 429, path)
+            self.assertEqual(
+                body["error"],
+                "Monthly generation limit reached. Your Free plan allows 10 "
+                "generations per month. Upgrade to Pro for 100 generations.")
+        self.assertEqual(len(CALLS), 10, "Gemini was called after the limit")
+        self.assertEqual(self.me()["usage"]["used"], 10)
+
+    def test_500_and_503_release_and_next_request_works(self):
+        for status in (500, 503):
+            MODE["status"] = status
+            for path, data in STUDIOS:
+                server.RATE.clear()
+                code, body = self.call(path, data)
+                self.assertEqual(code, 502, (status, path))
+                self.assertIn(f"error {status}", body["error"])
+            self.assertEqual(
+                (self.me()["usage"]["used"], self.pending()), (0, 0))
+        MODE["status"] = 200
+        self.assertEqual(self.call(*STUDIOS[0])[0], 200)
+        self.assertEqual(self.me()["usage"]["used"], 1)
+
+    def test_image_prompt_pages_use_no_quota(self):
+        for path in ("/image-studio", "/image-studio.js"):
+            req = urllib.request.Request(
+                self.url + path, headers={"Cookie": self.cookie})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(r.status, 200)
+        self.assertEqual((self.me()["usage"]["used"], len(CALLS)), (0, 0))
 
     def pro(self):
         now = datetime.now(timezone.utc)
