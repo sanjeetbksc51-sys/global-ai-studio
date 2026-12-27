@@ -1,0 +1,150 @@
+"""HTTP tests for the three Studios with a local fake Gemini. SQLite only."""
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+import membership_block as mb
+import quota
+import server
+
+MODE = {"status": 200}
+TEXT = "\n".join(
+    f"## {s}\nSample text." for s in server.SEO_TOOLS["keywords"][3].split("|"))
+
+STUDIOS = [
+    ("/api/generate", {"platform": "LinkedIn", "tone": "Friendly",
+                       "locale": "en-US", "topic": "Handmade soap"}),
+    ("/api/content", {"tool": "titles", "topic": "Handmade soap",
+                      "tone": "Friendly", "language": "en-US"}),
+    ("/api/seo", {"tool": "keywords", "topic": "Handmade soap",
+                  "country": "India", "language": "en-US"}),
+]
+
+
+class Gemini(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({"candidates": [{
+            "content": {"parts": [{"text": TEXT}]},
+            "finishReason": "STOP"}]}).encode()
+        self.send_response(MODE["status"])
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def serve(srv):
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return "http://127.0.0.1:%d" % srv.server_address[1]
+
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        fake = ThreadingHTTPServer(("127.0.0.1", 0), Gemini)
+        env = mock.patch.dict(os.environ, {
+            "DB_PATH": os.path.join(self.dir.name, "t.db"),
+            "DATABASE_URL": "", "GEMINI_API_KEY": "test-key",
+            "GEMINI_BASE_URL": serve(fake),
+            "FREE_MONTHLY_LIMIT": "10", "PRO_MONTHLY_LIMIT": "100",
+            "COOKIE_SECURE": "0", "RENDER": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        app = server.make_server(port=0)
+        self.url = serve(app)
+        for s in (app, fake):
+            self.addCleanup(s.server_close)
+            self.addCleanup(s.shutdown)
+        self.addCleanup(self.dir.cleanup)
+        server.RATE.clear()
+        MODE["status"] = 200
+        self.cookie = ""
+        code, _ = self.call("/api/register", {
+            "email": "a@example.com", "password": "long-password-1",
+            "agree": True})
+        self.assertEqual(code, 201)
+
+    def call(self, path, data=None):
+        req = urllib.request.Request(
+            self.url + path,
+            None if data is None else json.dumps(data).encode(),
+            {"Content-Type": "application/json", "Cookie": self.cookie})
+        try:
+            with urllib.request.urlopen(req) as r:
+                cookie = r.headers.get("Set-Cookie")
+                if cookie:
+                    self.cookie = cookie.split(";")[0]
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+
+    def me(self):
+        return self.call("/api/me")[1]
+
+    def pro(self):
+        now = datetime.now(timezone.utc)
+        mb.activate_pro_membership(1, now - timedelta(1), now + timedelta(30))
+
+    def test_all_studios_count(self):
+        for path, data in STUDIOS:
+            self.assertEqual(self.call(path, data)[0], 200, path)
+        me = self.me()
+        self.assertEqual((me["plan"], me["usage"]["used"],
+                          me["usage"]["remaining"]), ("Free", 3, 7))
+
+    def test_failed_gemini_releases(self):
+        MODE["status"] = 500
+        with mock.patch.dict(os.environ, {"FREE_MONTHLY_LIMIT": "1"}):
+            for path, data in STUDIOS:
+                self.assertEqual(self.call(path, data)[0], 502, path)
+            MODE["status"] = 200
+            self.assertEqual(self.call(*STUDIOS[0])[0], 200)
+            self.assertEqual(self.me()["usage"]["used"], 1)
+
+    def test_free_limit_then_pro(self):
+        with mock.patch.dict(os.environ, {"FREE_MONTHLY_LIMIT": "1"}):
+            self.assertEqual(self.call(*STUDIOS[0])[0], 200)
+            for path, data in STUDIOS:
+                self.assertEqual(self.call(path, data)[0], 429, path)
+            self.pro()
+            self.assertEqual(self.call(*STUDIOS[1])[0], 200)
+            me = self.me()
+            self.assertEqual((me["plan"], me["usage"]["limit"]), ("Pro", 100))
+            self.assertTrue(me["expires_at"])
+            mb.revoke_membership(1)
+            self.assertEqual(self.me()["plan"], "Free")
+            self.assertEqual(self.me()["usage"]["remaining"], 0)
+
+    def test_pending_generation_has_its_own_message(self):
+        with mock.patch.dict(os.environ, {"FREE_MONTHLY_LIMIT": "1"}):
+            quota.reserve(1)
+            code, body = self.call(*STUDIOS[0])
+            self.assertEqual(code, 429)
+            self.assertIn("in progress", json.dumps(body))
+
+    def test_browser_cannot_activate_pro(self):
+        for path in ("/api/activate", "/api/membership", "/api/pro"):
+            self.assertEqual(self.call(path, {"plan": "pro"})[0], 404)
+        self.call(STUDIOS[0][0], {**STUDIOS[0][1], "plan": "pro"})
+        self.assertEqual(self.me()["plan"], "Free")
+
+    def test_brand_save_and_delete_are_free(self):
+        self.assertEqual(
+            self.call("/api/brand", {"business_name": "Soap Co"})[0], 200)
+        self.assertEqual(
+            self.call("/api/brand/delete", {"confirm": True})[0], 200)
+        self.assertEqual(self.me()["usage"]["used"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
