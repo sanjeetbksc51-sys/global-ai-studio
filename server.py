@@ -743,6 +743,13 @@ def call_ai(system, user, require_complete=False):
                 "Nothing was used from your allowance."
             )
 
+        if e.code >= 500:
+            raise AIError(
+                "Google's AI is busy or unavailable right now (error "
+                f"{e.code}). Wait a minute and try again. "
+                "Nothing was used from your allowance."
+            )
+
         raise AIError()
 
     except (urllib.error.URLError, TimeoutError, ValueError) as e:
@@ -1656,10 +1663,18 @@ class H(BaseHTTPRequestHandler):
                 "Wait a moment and try again."
             )
 
-        word = "" if info["plan"] == "pro" else "free "
-        return self.err(
-            429, f"You've used all your {word}generations this month."
+        name = "Pro" if info["plan"] == "pro" else "Free"
+        message = (
+            f"Monthly generation limit reached. Your {name} plan allows "
+            f"{info['limit']} generations per month."
         )
+
+        if name == "Free":
+            message += (
+                f" Upgrade to Pro for {quota.mb.plan_limit('pro')} generations."
+            )
+
+        return self.err(429, message)
 
     def quota_expired(self):
         return self.err(
