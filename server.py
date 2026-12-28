@@ -50,6 +50,8 @@ PAGES = {
                  "How Global AI Studio handles your data."),
     "/terms": ("terms", "Terms of Service",
                "The terms for using Global AI Studio."),
+    "/refund-policy": ("refund-policy", "Refund Policy",
+                       "Refunds and cancellation at Global AI Studio."),
     "/contact": ("contact", "Contact",
                  "Get in touch with Global AI Studio."),
 }

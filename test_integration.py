@@ -144,6 +144,63 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(r.status, 200)
         self.assertEqual((self.me()["usage"]["used"], len(CALLS)), (0, 0))
 
+    def page(self, path):
+        with urllib.request.urlopen(self.url + path) as r:
+            return r.status, r.read().decode()
+
+    def test_refund_policy_page_and_footer_link(self):
+        status, html = self.page("/refund-policy")
+        self.assertEqual(status, 200)
+        self.assertIn("Refund and Cancellation Policy", html)
+        for path in ("/refund-policy", "/pricing", "/privacy", "/terms"):
+            status, html = self.page(path)
+            self.assertEqual(status, 200, path)
+            footer = html[html.index("<footer>"):html.index("</footer>")]
+            self.assertIn('href="/refund-policy"', footer, path)
+
+    def policy_text(self):
+        """The policy section only, with whitespace collapsed."""
+        status, html = self.page("/refund-policy")
+        self.assertEqual(status, 200)
+        main = html[html.index("<main"):html.index("</main>")]
+        return " ".join(main.split())
+
+    def test_refund_policy_headings(self):
+        text = self.policy_text()
+        self.assertIn("<h1>Refund and Cancellation Policy</h1>", text)
+        for heading in ("Orders and payments", "Your statutory rights",
+                        "Paddle's discretionary refunds",
+                        "How to request a refund", "Cancellation",
+                        "After a refund"):
+            self.assertIn(f"<h2>{heading}</h2>", text)
+
+    def test_refund_within_14_days_is_not_guaranteed(self):
+        text = self.policy_text()
+        self.assertIn("if you ask within 14 days of the transaction date", text)
+        self.assertIn("Asking within 14 days does not guarantee approval.",
+                      text)
+        self.assertNotIn("You may request a full refund within 14 days", text)
+
+    def test_cancellation_rules(self):
+        text = self.policy_text()
+        self.assertIn("Cancelling does not by itself issue a refund.", text)
+        self.assertIn("Pro stays active until the end of the paid period.",
+                      text)
+
+    def test_refund_policy_links(self):
+        text = self.policy_text()
+        self.assertIn('href="https://www.paddle.com/legal/refund-policy"', text)
+        self.assertIn('href="https://paddle.net"', text)
+
+    def test_refund_policy_placeholders_and_template_tokens(self):
+        # Update this list when the confirmed public details are filled in.
+        _, html = self.page("/refund-policy")
+        for placeholder in ("[YOUR LEGAL NAME]", "[SUPPORT EMAIL]",
+                            "[EFFECTIVE DATE]"):
+            self.assertIn(placeholder, html)
+        self.assertNotIn("{{", html)
+        self.assertNotIn("}}", html)
+
     def pro(self):
         now = datetime.now(timezone.utc)
         mb.activate_pro_membership(1, now - timedelta(1), now + timedelta(30))
