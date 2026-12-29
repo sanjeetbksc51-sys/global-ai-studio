@@ -60,6 +60,7 @@ class Mock(BaseHTTPRequestHandler):
 
         body = json.dumps({
             "candidates": [{
+                "finishReason": "STOP",
                 "content": {
                     "parts": [{"text": "UPSTREAM_TEXT"}]
                 }
@@ -377,6 +378,9 @@ class T(unittest.TestCase):
             )[0],
             200
         )
+
+        # The per-minute limit is tested in test_regressions.py.
+        self.server_module.RATE.clear()
 
         # Product description with 3 variations
         status, response = client.j(
