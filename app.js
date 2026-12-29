@@ -79,8 +79,12 @@ function form(id, path, onOk, build) {
   const f = $(id);
   if (!f) return;
 
+  let busy = false;
+
   f.addEventListener("submit", async e => {
     e.preventDefault();
+    if (busy) return;
+    busy = true;
 
     const msg = $(".msg", f);
     const btn = $("button[type=submit]", f);
@@ -90,7 +94,11 @@ function form(id, path, onOk, build) {
       msg.className = "msg";
     }
 
+    // Buttons with data-loading show that text while the request runs.
+    const loading = btn && btn.getAttribute("data-loading");
+    const label = loading && btn.textContent;
     if (btn) btn.disabled = true;
+    if (loading) btn.textContent = loading;
 
     try {
       const data = await api(path, build(new FormData(f)));
@@ -103,13 +111,32 @@ function form(id, path, onOk, build) {
         alert(err.message);
       }
     } finally {
+      busy = false;
       if (btn) btn.disabled = false;
+      if (loading) btn.textContent = label;
     }
   });
 }
 
 const fd = (data, keys) =>
   Object.fromEntries(keys.map(k => [k, data.get(k) || ""]));
+
+// Google sign-in result, sent back by the server as /login?google=...
+const GOOGLE_MESSAGES = {
+  failed: "Google sign-in failed. Please try again or log in with email.",
+  link_required:
+    "An account with this email already exists. Log in with your email and password."
+};
+
+function showGoogleMessage() {
+  const f = $("#login-form");
+  if (!f) return;
+  const code = new URLSearchParams(location.search).get("google");
+  if (Object.prototype.hasOwnProperty.call(GOOGLE_MESSAGES, code)) {
+    $(".msg", f).textContent = GOOGLE_MESSAGES[code];
+  }
+}
+showGoogleMessage();
 
 // Login
 form(
@@ -156,7 +183,8 @@ function setUsage(u) {
 
   if (text) {
     text.textContent =
-      `${u.used} of ${u.limit} free posts used. Resets ${u.resets}.`;
+      `${u.used} of ${u.limit} ${u.plan === "pro" ? "Pro" : "Free"} ` +
+      `generations used. Resets ${u.resets}.`;
   }
 
   if (bar) {
@@ -166,6 +194,11 @@ function setUsage(u) {
 
     bar.style.width = percent + "%";
   }
+}
+
+function enableSubmit(id) {
+  const button = $(`${id} button[type=submit]`);
+  if (button) button.disabled = false;
 }
 
 // History item
@@ -253,6 +286,8 @@ async function dashboard() {
     })
   );
 
+  enableSubmit("#gen-form");
+
   // Copy generated content
   const copyButton = $("#copy");
 
@@ -317,6 +352,8 @@ function contentStudio() {
       length: Number(data.get("length"))
     })
   );
+
+  enableSubmit("#content-form");
 
   const copy = $("#content-copy");
   copy.addEventListener("click", async () => {
@@ -413,8 +450,11 @@ function seoStudio() {
   tool.addEventListener("change", fields);
   section("Website SEO");
 
+  let busy = false;
   f.addEventListener("submit", async e => {
     e.preventDefault();
+    if (busy) return;
+    busy = true;
     const used = tool.value;
     msg.textContent = "";
     button.disabled = true;
@@ -437,10 +477,13 @@ function seoStudio() {
     } catch (err) {
       msg.textContent = err.message;
     } finally {
+      busy = false;
       button.disabled = false;
       button.textContent = "Generate with AI";
     }
   });
+
+  button.disabled = false;  // the handler is ready
 
   copy.addEventListener("click", async () => {
     try {

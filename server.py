@@ -609,7 +609,7 @@ def account(con, uid):
 
 def usage(con, uid):
     info = account(con, uid)
-    return {k: info[k] for k in ("used", "limit", "remaining", "resets")}
+    return {k: info[k] for k in ("plan", "used", "limit", "remaining", "resets")}
 
 
 def save_generation(cur, uid, row):
@@ -1295,7 +1295,7 @@ class H(BaseHTTPRequestHandler):
                     ),
                     "usage": {
                         k: info[k]
-                        for k in ("used", "limit", "remaining", "resets")
+                        for k in ("plan", "used", "limit", "remaining", "resets")
                     }
                 }
             )
@@ -1671,10 +1671,8 @@ class H(BaseHTTPRequestHandler):
             f"{info['limit']} generations per month."
         )
 
-        if name == "Free":
-            message += (
-                f" Upgrade to Pro for {quota.mb.plan_limit('pro')} generations."
-            )
+        # Pro is not on sale yet, so no upgrade is offered here.
+        message += f" Your allowance resets on {month_bounds()[1]:%d %b %Y}."
 
         return self.err(429, message)
 
@@ -1795,6 +1793,9 @@ class H(BaseHTTPRequestHandler):
                     " Provide exactly one polished final version."
                 )
 
+            if limited(f"generate:{u['id']}", 5, 60):
+                return self.err(429, "Please wait a minute and try again.")
+
             rule, brand = brand_prompt(con, u["id"])
             saved = " ".join(brand.pop("audience", "").split())
             message = (
@@ -1805,7 +1806,8 @@ class H(BaseHTTPRequestHandler):
             con.commit()  # no open transaction while Gemini works
 
             def make():
-                text = call_ai(system + rule, message)
+                # A cut-off reply raises, which releases the reservation.
+                text = call_ai(system + rule, message, require_complete=True)
                 return (
                     platform, tone, locale,
                     f"[{format_name}] {topic}", audience, text

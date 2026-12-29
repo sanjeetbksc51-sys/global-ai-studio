@@ -118,7 +118,8 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(
                 body["error"],
                 "Monthly generation limit reached. Your Free plan allows 10 "
-                "generations per month. Upgrade to Pro for 100 generations.")
+                f"generations per month. Your allowance resets on "
+                f"{server.month_bounds()[1]:%d %b %Y}.")
         self.assertEqual(len(CALLS), 10, "Gemini was called after the limit")
         self.assertEqual(self.me()["usage"]["used"], 10)
 
