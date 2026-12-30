@@ -1,11 +1,18 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 
-async function api(path, body) {
+// CSRF token: the server puts it in the page and checks it on every POST.
+const csrfMeta = () => $('meta[name="csrf-token"]');
+
+async function send(path, body) {
+  const headers = { "Content-Type": "application/json" };
+  const meta = csrfMeta();
+  if (body !== undefined && meta) headers["X-CSRF-Token"] = meta.content;
+
   const r = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body)
   });
 
@@ -13,6 +20,22 @@ async function api(path, body) {
   try {
     d = await r.json();
   } catch (e) {}
+
+  return [r, d];
+}
+
+async function api(path, body) {
+  let [r, d] = await send(path, body);
+
+  // The token can go stale (login in another tab, server restart). The
+  // server rejected the request before acting, so one retry is safe.
+  if (r.status === 403 && d.code === "csrf" && csrfMeta()) {
+    const [fresh, data] = await send("/api/csrf");
+    if (fresh.ok) {
+      csrfMeta().content = data.token;
+      [r, d] = await send(path, body);
+    }
+  }
 
   if (!r.ok) {
     throw new Error(d.error || "Something went wrong. Please try again.");

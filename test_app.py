@@ -97,6 +97,11 @@ class Client:
             {"Content-Type": ctype} if data is not None else {}
         )
 
+        if data is not None:
+            for name, value in csrf_headers(
+                    self.base, opener=self.opener).items():
+                request.add_header(name, value)
+
         try:
             with self.opener.open(request) as response:
                 return (
@@ -553,6 +558,7 @@ import time as _time
 import unittest as _unittest
 from unittest import mock as _mock
 
+from csrf_testing import csrf_headers
 import server as _server
 
 
@@ -579,10 +585,14 @@ class ImagePromptGeneratorTests(_unittest.TestCase):
     def request(self, method, path, body=None, cookie=""):
         con = _hc.HTTPConnection("127.0.0.1", self.httpd.server_port, timeout=10)
         self.addCleanup(con.close)
+        headers = {"Content-Type": "application/json", "Cookie": cookie}
+        if method == "POST":
+            headers.update(csrf_headers(
+                f"http://127.0.0.1:{self.httpd.server_port}", cookie))
         con.request(
             method, path,
             _json.dumps(body) if body is not None else None,
-            {"Content-Type": "application/json", "Cookie": cookie},
+            headers,
         )
         res = con.getresponse()
         return res, res.read().decode()
@@ -918,6 +928,9 @@ class BrandVoiceTests(_unittest.TestCase):
                 req = urllib.request.Request(
                     base + path, None if body is None else json.dumps(body).encode(),
                     {"Content-Type": "application/json"})
+                if body is not None:
+                    for name, value in csrf_headers(base, opener=opener).items():
+                        req.add_header(name, value)
                 try:
                     with opener.open(req, timeout=10) as r:
                         return r.status, r.read().decode()

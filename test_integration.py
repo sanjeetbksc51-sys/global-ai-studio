@@ -13,6 +13,7 @@ from unittest import mock
 
 import membership_block as mb
 import quota
+from csrf_testing import csrf_headers
 import server
 
 MODE = {"status": 200}
@@ -85,6 +86,9 @@ class IntegrationTests(unittest.TestCase):
             self.url + path,
             None if data is None else json.dumps(data).encode(),
             {"Content-Type": "application/json", "Cookie": self.cookie})
+        if data is not None:
+            for name, value in csrf_headers(self.url, self.cookie).items():
+                req.add_header(name, value)
         try:
             with urllib.request.urlopen(req) as r:
                 cookie = r.headers.get("Set-Cookie")

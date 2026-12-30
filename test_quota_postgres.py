@@ -28,6 +28,7 @@ from psycopg.rows import dict_row
 
 import membership_block as mb
 import quota
+from csrf_testing import csrf_headers
 import server
 
 UTC = dt.timezone.utc
@@ -436,6 +437,10 @@ class StudioHTTPTests(PostgresCase):
             self.base + path,
             None if data is None else json.dumps(data).encode(),
             {"Content-Type": "application/json"})
+        if data is not None:
+            for name, value in csrf_headers(
+                    self.base, opener=self.client).items():
+                req.add_header(name, value)
         try:
             with self.client.open(req, timeout=30) as r:
                 return r.status, json.load(r)

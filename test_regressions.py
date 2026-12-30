@@ -14,6 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
+from csrf_testing import csrf_headers
 import server
 
 BASE = Path(__file__).parent
@@ -54,9 +55,12 @@ class ServerRegressions(unittest.TestCase):
         con = http.client.HTTPConnection(
             "127.0.0.1", self.httpd.server_port, timeout=10)
         self.addCleanup(con.close)
+        headers = {"Content-Type": "application/json", "Cookie": cookie}
+        if body is not None:
+            headers.update(csrf_headers(
+                f"http://127.0.0.1:{self.httpd.server_port}", cookie))
         con.request("GET" if body is None else "POST", path,
-                    None if body is None else json.dumps(body),
-                    {"Content-Type": "application/json", "Cookie": cookie})
+                    None if body is None else json.dumps(body), headers)
         res = con.getresponse()
         return res, res.read().decode()
 
