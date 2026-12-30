@@ -19,6 +19,7 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     services:
       postgres:
@@ -38,10 +39,26 @@ jobs:
     env:
       APP_ENV: test
       TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/global_ai_studio_test
+      PYTHONUNBUFFERED: "1"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check that every test module exists
+        shell: bash
+        run: |
+          missing=0
+          for file in test_app.py test_integration.py test_regressions.py \
+                      test_postgres.py test_quota_postgres.py \
+                      test_dodo_worker.py test_csrf.py \
+                      test_membership.py test_quota.py csrf_testing.py; do
+            if [ ! -f "$file" ]; then
+              echo "::error::Missing file: $file"
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -53,11 +70,130 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run unit and integration tests
+      - name: Confirm a real PostgreSQL 16 server
+        shell: bash
         run: |
-          set -o pipefail
+          python - <<'PY'
+          import os
+          import psycopg
+
+          with psycopg.connect(os.environ["TEST_POSTGRES_URL"]) as con:
+              number = int(con.execute("SHOW server_version_num").fetchone()[0])
+          print("PostgreSQL server_version_num:", number)
+          if not 160000 <= number < 170000:
+              raise SystemExit("PostgreSQL 16 is required")
+          PY
+
+      # The exit code is saved and also returned, so a failure stops the job
+      # here and the verification below can never accept a failed run.
+      - name: Run all tests
+        shell: bash
+        run: |
+          rm -f test-output.log test-exit-code quota-output.log quota-exit-code
+          set +e
           python -m unittest -v 2>&1 | tee test-output.log
-          if grep -qE "^OK \(.*skipped=" test-output.log; then
-            echo "Tests were skipped; PostgreSQL tests must run"
-            exit 1
-          fi
+          code=${PIPESTATUS[0]}
+          set -e
+          echo "$code" > test-exit-code
+          exit "$code"
+
+      # Run on their own so "Ran 24 ... OK" belongs to this module only.
+      # Every class here extends PostgresCase, whose setUp connects through
+      # TEST_POSTGRES_URL and raises if it cannot.
+      - name: Run quota tests on PostgreSQL
+        shell: bash
+        run: |
+          set +e
+          python -m unittest -v test_quota_postgres 2>&1 | tee quota-output.log
+          code=${PIPESTATUS[0]}
+          set -e
+          echo "$code" > quota-exit-code
+          exit "$code"
+
+      - name: Verify results
+        if: success()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import collections
+          import pathlib
+          import re
+          import sys
+
+          ZERO = ("failures", "errors", "skipped",
+                  "expected failures", "unexpected successes")
+
+          def fail(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          def read(name):
+              path = pathlib.Path(name)
+              if not path.is_file():
+                  fail(f"Missing {name}")
+              return path.read_text(errors="replace")
+
+          def summary(label, log_name, code_name):
+              """Return (total, set of test ids) for a fully clean run."""
+              if read(code_name).strip() != "0":
+                  fail(f"{label}: the test command did not exit with 0")
+              text = read(log_name)
+              lines = text.splitlines()
+              ran = [(i, int(m[1])) for i, line in enumerate(lines)
+                     if (m := re.fullmatch(r"Ran (\d+) tests? in [\d.]+s", line))]
+              if not ran:
+                  fail(f"{label}: no 'Ran N tests' line")
+              index, total = ran[-1]
+              after = [line for line in lines[index + 1:] if line.strip()]
+              status = after and re.fullmatch(
+                  r"(OK|FAILED|NO TESTS RAN)(?: \((.*)\))?", after[0])
+              if not status:
+                  fail(f"{label}: no result line after the total")
+              counts = dict(item.split("=", 1)
+                            for item in (status[2] or "").split(", ") if item)
+              shown = {key: int(counts.get(key, 0)) for key in ZERO}
+              print(f"{label}: total={total} " + " ".join(
+                  f"{k.replace(' ', '_')}={v}" for k, v in shown.items()))
+              if status[1] != "OK" or any(shown.values()):
+                  fail(f"{label}: result is not clean: {after[0]}")
+              ids = set(re.findall(
+                  r"\((test_\w+\.\w+\.test\w*)\)", text))
+              return total, ids
+
+          total, ids = summary("All tests", "test-output.log", "test-exit-code")
+          quota_total, quota_ids = summary(
+              "Quota on PostgreSQL", "quota-output.log", "quota-exit-code")
+
+          # Raise these minimums when tests are added.
+          if total < 213:
+              fail(f"Only {total} tests ran; expected at least 213")
+          if quota_total < 24 or len(quota_ids) < 24:
+              fail(f"Quota: ran {quota_total}, {len(quota_ids)} distinct")
+
+          modules = collections.Counter(i.split(".")[0] for i in ids)
+          classes = collections.Counter(i.rsplit(".", 1)[0] for i in ids)
+          minimum = {
+              "test_app": 44, "test_csrf": 14, "test_dodo_worker": 65,
+              "test_integration": 15, "test_membership": 16,
+              "test_postgres": 13, "test_quota": 11,
+              "test_quota_postgres": 24, "test_regressions": 11,
+          }
+          for name, need in minimum.items():
+              print(f"{name}: {modules[name]} (minimum {need})")
+              if modules[name] < need:
+                  fail(f"{name}: saw {modules[name]} tests, expected {need}")
+
+          # These five classes make up test_dodo_worker: 25+8+30+1+1 = 65.
+          # They are a breakdown of that module, not extra tests.
+          dodo = {
+              "SQLiteWorkerTests": 25, "EndpointTests": 8,
+              "PostgresWorkerTests": 30, "SQLiteServerWiringTests": 1,
+              "PostgresServerWiringTests": 1,
+          }
+          for name, need in dodo.items():
+              found = classes[f"test_dodo_worker.{name}"]
+              print(f"  test_dodo_worker.{name}: {found} (minimum {need})")
+              if found < need:
+                  fail(f"{name}: saw {found} tests, expected {need}")
+          print(f"Verified: {total} tests, plus the quota rerun, all clean.")
+          PY
