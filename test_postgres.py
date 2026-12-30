@@ -21,6 +21,7 @@ from http.server import ThreadingHTTPServer
 TEST_URL = os.environ.get("TEST_POSTGRES_URL")
 
 
+from csrf_testing import csrf_headers
 class UnsafeTestDatabase(RuntimeError):
     """Raised before any write. Messages never include connection details."""
 
@@ -153,6 +154,11 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 if data is not None else {}
             )
         )
+
+        if data is not None:
+            for name, value in csrf_headers(
+                    self.base, opener=self.client).items():
+                req.add_header(name, value)
 
         try:
             with self.client.open(req, timeout=10) as response:

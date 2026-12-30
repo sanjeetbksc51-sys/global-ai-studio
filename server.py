@@ -15,6 +15,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
+import dodo_jobs
 import google_oauth
 import quota
 
@@ -169,6 +170,52 @@ $("copy").addEventListener("click", async () => {
   }
 });
 """
+
+
+# Signs CSRF tokens. Set CSRF_SECRET (32+ characters) when more than one
+# instance runs; otherwise a random key per process is used, and pages
+# fetch a fresh token after a restart.
+CSRF_PROCESS_KEY = secrets.token_bytes(32)
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+# Set at startup or on the first schema mismatch; cleared only by a restart.
+WORKER_UNAVAILABLE = False
+
+
+def csrf_key():
+    configured = os.environ.get("CSRF_SECRET", "")
+    return configured.encode() if len(configured) >= 32 else CSRF_PROCESS_KEY
+
+
+def csrf_token(nonce, sid):
+    """Bound to the browser (nonce cookie) and to the session, if any."""
+    return hmac.new(csrf_key(), f"{nonce}|{sid}".encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def trusted_origins():
+    """Configured public origins, or None on a local machine with none set.
+    PUBLIC_ORIGIN may list several, separated by commas. On Render the
+    platform's RENDER_EXTERNAL_URL is the default."""
+    value = os.environ.get("PUBLIC_ORIGIN", "").strip()
+
+    if not value and on_render():
+        value = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+
+    if not value:
+        return set() if secure_cookies() else None
+
+    schemes = ("https",) if secure_cookies() else ("http", "https")
+    origins = set()
+
+    for item in value.split(","):
+        parts = urllib.parse.urlsplit(item.strip())
+
+        if (parts.scheme in schemes and parts.netloc
+                and parts.path in ("", "/") and "@" not in parts.netloc):
+            origins.add(f"{parts.scheme}://{parts.netloc}".lower())
+
+    return origins
 
 
 def on_render():
@@ -552,6 +599,19 @@ def init_db():
     # Membership and reservation tables (new tables only).
     quota.configure_quota(lambda: db().con, is_postgres, count_generations)
     quota.init_quota_schema()
+
+    # Billing jobs. No table is created while the worker is disabled.
+    global WORKER_UNAVAILABLE
+    WORKER_UNAVAILABLE = False
+
+    if dodo_jobs.enabled():
+        dodo_jobs.configure(lambda: db().con, is_postgres)
+        try:
+            dodo_jobs.init_schema()
+        except dodo_jobs.SchemaMismatch as e:
+            # Only the worker stays off; the rest of the app still starts.
+            WORKER_UNAVAILABLE = True
+            print("Billing worker disabled:", e, file=sys.stderr)
 
 
 # --------------------------------------------------
@@ -1007,6 +1067,10 @@ class H(BaseHTTPRequestHandler):
             if path == "/auth/google/callback":
                 return self.google_callback()
 
+            if path == "/api/csrf":
+                token, headers = self.new_csrf()
+                return self.js(200, {"token": token}, headers)
+
             if path == "/api/me":
                 return self.api_me()
 
@@ -1064,6 +1128,9 @@ class H(BaseHTTPRequestHandler):
                     .replace("{{page}}", tpl)
                 )
 
+                token, headers = self.new_csrf()
+                page = page.replace("{{csrf}}", token)
+
                 # Hide the Google button when Google is not set up.
                 if not google_oauth.oauth_configured():
                     page = re.sub(
@@ -1074,7 +1141,9 @@ class H(BaseHTTPRequestHandler):
                 return self.out(
                     200,
                     page.encode(),
-                    "text/html; charset=utf-8"
+                    "text/html; charset=utf-8",
+                    # The token belongs to one visitor.
+                    [("Cache-Control", "no-store"), *headers]
                 )
 
             self.err(404, "Not found")
@@ -1395,6 +1464,19 @@ class H(BaseHTTPRequestHandler):
 
         try:
 
+            # Scheduler call: Bearer secret, no session, no JSON body.
+            if path == "/internal/jobs/run":
+                return self.run_jobs()
+
+            # Every other POST comes from a browser.
+            if not self.same_origin():
+                return self.blocked("Request blocked.", "origin")
+
+            if not self.valid_csrf():
+                return self.blocked(
+                    "Your session check failed. Reload the page and try again.",
+                    "csrf")
+
             d = self.body()
 
             if isinstance(d, int):
@@ -1428,6 +1510,110 @@ class H(BaseHTTPRequestHandler):
 
             print("POST error:", repr(e), file=sys.stderr)
             self.err(500, "Server error")
+
+    # --------------------------------------------------
+    # INTERNAL JOB WORKER
+    # --------------------------------------------------
+
+    def run_jobs(self):
+
+        # The request body is never read, so do not reuse the connection.
+        self.close_connection = True
+
+        if not dodo_jobs.enabled():
+            return self.err(404, "Not found")
+
+        if not dodo_jobs.authorized(self.headers.get("Authorization")):
+            if limited("cron:" + self.ip(), 10, 900):
+                return self.err(429, "Too many attempts.")
+            return self.err(401, "Unauthorized")
+
+        global WORKER_UNAVAILABLE
+
+        # A known mismatch is answered without touching the database.
+        if not WORKER_UNAVAILABLE:
+            try:
+                return self.js(200, dodo_jobs.run_batch())
+            except dodo_jobs.SchemaMismatch as e:
+                WORKER_UNAVAILABLE = True
+                print("Billing worker disabled:", e, file=sys.stderr)
+
+        self.err(503, "Billing worker unavailable.")
+
+    # --------------------------------------------------
+    # CSRF: TRUSTED ORIGIN AND TOKEN FOR BROWSER POSTS
+    # --------------------------------------------------
+
+    def same_origin(self):
+        """Extra layer beside the token. The Host header is never trusted:
+        the origin must be configured, or be this server's own loopback
+        address on a local machine. Requests with neither Origin nor Referer
+        rely on the token."""
+        source = self.headers.get("Origin") or self.headers.get("Referer")
+
+        if source is None:
+            return True
+
+        try:
+            parts = urllib.parse.urlsplit(source)
+            port = parts.port
+        except ValueError:
+            return False
+
+        trusted = trusted_origins()
+
+        if trusted is not None:
+            return f"{parts.scheme}://{parts.netloc}".lower() in trusted
+
+        return (parts.scheme == "http" and parts.hostname in LOOPBACK
+                and (port or 80) == self.server.server_address[1])
+
+    def cookie_value(self, name):
+        jar = SimpleCookie(self.headers.get("Cookie", ""))
+        return jar[name].value if name in jar else ""
+
+    def csrf_cookie_name(self):
+        # __Host- cookies cannot be set or replaced by another host.
+        return "__Host-csrf" if secure_cookies() else "csrf"
+
+    def new_csrf(self):
+        """Return (token for this request's cookies, headers to send)."""
+        name = self.csrf_cookie_name()
+        nonce = self.cookie_value(name)
+        headers = []
+
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,64}", nonce):
+            nonce = secrets.token_urlsafe(32)
+            cookie = f"{name}={nonce}; HttpOnly; SameSite=Lax; Path=/"
+            if secure_cookies():
+                cookie += "; Secure"
+            headers.append(("Set-Cookie", cookie))
+
+        return csrf_token(nonce, self.cookie_value("sid")), headers
+
+    def valid_csrf(self):
+        nonce = self.cookie_value(self.csrf_cookie_name())
+        sent = self.headers.get("X-CSRF-Token", "")
+
+        if not nonce or not sent:
+            return False
+
+        expected = csrf_token(nonce, self.cookie_value("sid"))
+
+        return hmac.compare_digest(sent.encode("utf-8", "replace"),
+                                   expected.encode())
+
+    def blocked(self, message, code):
+        # Read a small body first so the client reliably gets the answer.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if 0 < length <= 20_000:
+                self.rfile.read(length)
+        except ValueError:
+            pass
+
+        self.close_connection = True
+        self.js(403, {"error": message, "code": code})
 
     # --------------------------------------------------
     # REGISTER
