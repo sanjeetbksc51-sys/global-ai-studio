@@ -5,6 +5,7 @@ import os
 import re
 import json
 import time
+import traceback
 import sqlite3
 import secrets
 import hashlib
@@ -16,6 +17,8 @@ import urllib.error
 import urllib.parse
 
 import dodo_jobs
+import dodo_webhook_inbox
+import dodo_webhooks
 import google_oauth
 import quota
 
@@ -180,6 +183,47 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 # Set at startup or on the first schema mismatch; cleared only by a restart.
 WORKER_UNAVAILABLE = False
+
+# True once the webhook's tables are ready (set at startup).
+WEBHOOK_READY = False
+WEBHOOK_MAX_BYTES = 1024 * 1024
+WEBHOOK_READ_TIMEOUT = 10
+
+
+def webhook_enabled():
+    """Test Mode only, like the job worker, and only with a signing secret."""
+    return (os.environ.get("DODO_PAYMENTS_ENVIRONMENT", "") == "test_mode"
+            and bool(os.environ.get("DODO_PAYMENTS_WEBHOOK_KEY", "")))
+
+
+# Only these values are kept from a webhook. A later handler must fetch the
+# current record from Dodo with the ID, never trust the delivered copy.
+WEBHOOK_DATA_FIELDS = (
+    "payload_type", "payment_id", "subscription_id", "refund_id",
+    "dispute_id")
+# No "@" or spaces, so an email or a name cannot slip through.
+WEBHOOK_VALUE_RE = re.compile(r"[A-Za-z0-9_.:+-]{1,80}")
+
+
+def minimal_event(event):
+    """Allowlist copy of a verified event. Missing or malformed type and data
+    are passed through as None so that the inbox rejects the event."""
+    def clean(value):
+        return (isinstance(value, str)
+                and WEBHOOK_VALUE_RE.fullmatch(value) is not None)
+
+    data = event.get("data")
+    kept = {
+        "type": event.get("type"),
+        "data": {
+            k: data[k] for k in WEBHOOK_DATA_FIELDS if clean(data.get(k))
+        } if isinstance(data, dict) else None,
+    }
+
+    if clean(event.get("timestamp")):
+        kept["timestamp"] = event["timestamp"]
+
+    return kept
 
 
 def csrf_key():
@@ -542,6 +586,59 @@ def db():
     return DatabaseConnection(con, False)
 
 
+# ON CONFLICT (delivery_id) needs every matching unique index to be usable:
+# PostgreSQL does not support a deferrable one as an arbiter. Read-only.
+PG_DELIVERY_ID_CHECK = """
+SELECT count(*) > 0 AND bool_and(i.indimmediate) AS found
+FROM pg_catalog.pg_index AS i
+JOIN pg_catalog.pg_attribute AS a
+  ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+WHERE i.indrelid = pg_catalog.to_regclass('dodo_webhook_inbox')
+  AND a.attname = 'delivery_id'
+  AND NOT a.attisdropped
+  AND i.indisunique
+  AND i.indisvalid
+  AND i.indisready
+  AND i.indislive
+  AND i.indnkeyatts = 1
+  AND i.indpred IS NULL
+  AND i.indexprs IS NULL
+"""
+
+
+def check_inbox_schema(cur, is_postgres):
+    """Raise unless the existing inbox table can be used. Changes nothing."""
+    cur.execute(
+        "SELECT id, delivery_id, event_type, payload_json, status, "
+        "received_at, processed_at, last_error "
+        "FROM dodo_webhook_inbox LIMIT 0")
+
+    if is_postgres:
+        cur.execute(PG_DELIVERY_ID_CHECK)
+        if not cur.fetchone()["found"]:
+            raise dodo_webhook_inbox.InboxError(
+                "delivery_id_unique_index_unusable")
+    else:
+        # Planning this fails without a unique constraint on delivery_id.
+        # EXPLAIN writes no row.
+        cur.execute(
+            "EXPLAIN INSERT INTO dodo_webhook_inbox "
+            "(delivery_id, event_type, payload_json, status, received_at) "
+            "VALUES ('probe', 'probe', '{}', 'received', 0) "
+            "ON CONFLICT (delivery_id) DO NOTHING")
+        # SQLite cannot commit while the plan rows are still unread.
+        cur.fetchall()
+
+
+def log_setup_failure(step, error):
+    """Name, location and, for our own errors, the message. Database error
+    messages can carry connection details or row data, so they are left out."""
+    safe = (dodo_jobs.SchemaMismatch, dodo_webhook_inbox.InboxError)
+    detail = f": {error}" if isinstance(error, safe) else ""
+    print(f"{step} failed: {type(error).__name__}{detail}", file=sys.stderr)
+    traceback.print_tb(error.__traceback__, file=sys.stderr)
+
+
 def init_db():
     with closing(db()) as con:
 
@@ -600,18 +697,33 @@ def init_db():
     quota.configure_quota(lambda: db().con, is_postgres, count_generations)
     quota.init_quota_schema()
 
-    # Billing jobs. No table is created while the worker is disabled.
-    global WORKER_UNAVAILABLE
+    # Billing tables. None is created unless the worker or the webhook is
+    # configured. The webhook queues jobs, so it needs the job tables even
+    # while the worker is off.
+    global WORKER_UNAVAILABLE, WEBHOOK_READY
     WORKER_UNAVAILABLE = False
+    WEBHOOK_READY = False
 
-    if dodo_jobs.enabled():
-        dodo_jobs.configure(lambda: db().con, is_postgres)
+    if dodo_jobs.enabled() or webhook_enabled():
+        # Billing is optional: a setup failure must not stop the app.
         try:
+            dodo_jobs.configure(lambda: db().con, is_postgres)
             dodo_jobs.init_schema()
-        except dodo_jobs.SchemaMismatch as e:
-            # Only the worker stays off; the rest of the app still starts.
+        except Exception as e:
             WORKER_UNAVAILABLE = True
-            print("Billing worker disabled:", e, file=sys.stderr)
+            log_setup_failure("Billing job setup", e)
+        else:
+            # The inbox needs the job tables, so it is set up only now.
+            if webhook_enabled():
+                try:
+                    dodo_webhook_inbox.configure(
+                        lambda: db().con, is_postgres)
+                    dodo_webhook_inbox.init_schema()
+                    with dodo_webhook_inbox.transaction() as cur:
+                        check_inbox_schema(cur, is_postgres)
+                    WEBHOOK_READY = True
+                except Exception as e:
+                    log_setup_failure("Webhook inbox setup", e)
 
 
 # --------------------------------------------------
@@ -1468,6 +1580,11 @@ class H(BaseHTTPRequestHandler):
             if path == "/internal/jobs/run":
                 return self.run_jobs()
 
+            # Dodo's servers: authenticated by signature, not by browser
+            # Origin or CSRF token. Only this exact path is exempt.
+            if path == "/webhooks/dodo":
+                return self.dodo_webhook()
+
             # Every other POST comes from a browser.
             if not self.same_origin():
                 return self.blocked("Request blocked.", "origin")
@@ -1539,6 +1656,92 @@ class H(BaseHTTPRequestHandler):
                 print("Billing worker disabled:", e, file=sys.stderr)
 
         self.err(503, "Billing worker unavailable.")
+
+    # --------------------------------------------------
+    # DODO WEBHOOK: VERIFY, STORE AND QUEUE ONLY
+    # --------------------------------------------------
+
+    def dodo_webhook(self):
+        """Grants nothing. Never logs the body, headers or secret."""
+
+        # A refused request may leave its body unread.
+        self.close_connection = True
+
+        if not WEBHOOK_READY or not webhook_enabled():
+            return self.err(503, "Webhook unavailable.")
+
+        lengths = self.headers.get_all("Content-Length") or []
+
+        if self.headers.get("Transfer-Encoding") or not lengths:
+            return self.err(411, "Content-Length required.")
+
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
+            return self.err(400, "Invalid request.")
+
+        length = int(lengths[0])
+
+        if length > WEBHOOK_MAX_BYTES:
+            return self.err(413, "Request too large.")
+
+        if length == 0:
+            return self.err(400, "Invalid request.")
+
+        try:
+            self.connection.settimeout(WEBHOOK_READ_TIMEOUT)
+            raw = self.rfile.read(length)
+        except OSError:
+            return self.err(408, "Request timed out.")
+
+        if len(raw) != length:
+            return self.err(400, "Invalid request.")
+
+        headers = {
+            name: self.headers.get(name, "")
+            for name in (
+                "webhook-id", "webhook-timestamp", "webhook-signature")
+        }
+
+        # compare_digest raises on non-ASCII text, so refuse it first.
+        if not all(value.isascii() for value in headers.values()):
+            return self.err(401, "Invalid signature.")
+
+        try:
+            event = dodo_webhooks.verify_webhook(
+                raw, headers,
+                secret=os.environ.get("DODO_PAYMENTS_WEBHOOK_KEY", ""))
+
+        except dodo_webhooks.WebhookVerificationError as e:
+            reason = str(e)
+
+            if reason == "invalid_webhook_secret":
+                print("Dodo webhook secret is not usable", file=sys.stderr)
+                return self.err(503, "Webhook unavailable.")
+
+            if reason in ("invalid_json", "invalid_event"):
+                return self.err(400, "Invalid event.")
+
+            return self.err(401, "Invalid signature.")
+
+        # Deep nesting, or an integer too long for Python to convert.
+        except (RecursionError, ValueError):
+            return self.err(400, "Invalid event.")
+
+        try:
+            new = dodo_webhook_inbox.store_and_enqueue(
+                headers["webhook-id"], minimal_event(event))
+
+        except dodo_webhook_inbox.InboxError as e:
+            if str(e) == "inbox_not_configured":
+                return self.err(503, "Webhook unavailable.")
+            return self.err(400, "Invalid event.")
+
+        except Exception as e:
+            # A non-2xx answer makes Dodo deliver the event again later.
+            print("Dodo webhook storage error:", type(e).__name__,
+                  file=sys.stderr)
+            return self.err(503, "Webhook unavailable.")
+
+        self.js(200, {"received": True, "duplicate": not new})
 
     # --------------------------------------------------
     # CSRF: TRUSTED ORIGIN AND TOKEN FOR BROWSER POSTS
