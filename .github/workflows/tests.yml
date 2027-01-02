@@ -52,7 +52,9 @@ jobs:
           for file in test_app.py test_integration.py test_regressions.py \
                       test_postgres.py test_quota_postgres.py \
                       test_dodo_worker.py test_csrf.py \
-                      test_membership.py test_quota.py csrf_testing.py; do
+                      test_membership.py test_quota.py csrf_testing.py \
+                      test_dodo_webhooks.py test_dodo_webhook_inbox.py \
+                      test_dodo_webhook_http.py; do
             if [ ! -f "$file" ]; then
               echo "::error::Missing file: $file"
               missing=1
@@ -165,10 +167,35 @@ jobs:
               "Quota on PostgreSQL", "quota-output.log", "quota-exit-code")
 
           # Raise these minimums when tests are added.
-          if total < 213:
-              fail(f"Only {total} tests ran; expected at least 213")
+          if total < 266:
+              fail(f"Only {total} tests ran; expected at least 266")
           if quota_total < 24 or len(quota_ids) < 24:
               fail(f"Quota: ran {quota_total}, {len(quota_ids)} distinct")
+
+          # Compare the log with what unittest itself collects, so text that
+          # only looks like a test id cannot change the counts.
+          sys.path.insert(0, ".")
+          import unittest
+
+          def walk(suite):
+              for item in suite:
+                  if isinstance(item, unittest.TestSuite):
+                      yield from walk(item)
+                  else:
+                      yield item
+
+          collected = [t.id() for t in
+                       walk(unittest.defaultTestLoader.discover("."))]
+          repeated = sorted(
+              i for i, n in collections.Counter(collected).items() if n > 1)
+          if repeated:
+              fail(f"Duplicate tests: {repeated[:5]}")
+          if len(collected) != total:
+              fail(f"Collected {len(collected)} tests but {total} ran")
+          missing = sorted(set(collected) - ids)
+          if missing:
+              fail(f"Collected but not in the log: {missing[:5]}")
+          ids &= set(collected)
 
           modules = collections.Counter(i.split(".")[0] for i in ids)
           classes = collections.Counter(i.rsplit(".", 1)[0] for i in ids)
@@ -177,6 +204,9 @@ jobs:
               "test_integration": 15, "test_membership": 16,
               "test_postgres": 13, "test_quota": 11,
               "test_quota_postgres": 24, "test_regressions": 11,
+              "test_dodo_webhooks": 7,
+              "test_dodo_webhook_inbox": 6,
+              "test_dodo_webhook_http": 40,
           }
           for name, need in minimum.items():
               print(f"{name}: {modules[name]} (minimum {need})")
@@ -193,6 +223,18 @@ jobs:
           for name, need in dodo.items():
               found = classes[f"test_dodo_worker.{name}"]
               print(f"  test_dodo_worker.{name}: {found} (minimum {need})")
+              if found < need:
+                  fail(f"{name}: saw {found} tests, expected {need}")
+
+          # test_dodo_webhook_http: 16 + 4 + 1 + 10 + 9 = 40.
+          webhook = {
+              "WebhookHTTPTests": 16, "DisabledWebhookTests": 4,
+              "PostgresWebhookTests": 1, "SQLiteStartupTests": 10,
+              "PostgresStartupTests": 9,
+          }
+          for name, need in webhook.items():
+              found = classes[f"test_dodo_webhook_http.{name}"]
+              print(f"  test_dodo_webhook_http.{name}: {found} (minimum {need})")
               if found < need:
                   fail(f"{name}: saw {found} tests, expected {need}")
           print(f"Verified: {total} tests, plus the quota rerun, all clean.")
